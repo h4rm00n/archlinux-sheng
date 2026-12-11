@@ -230,17 +230,25 @@ package_libcamera-ipa() {
   # stripping requires re-signing of IPA libs, so we do it manually
   options=(!strip)
 
-  # 软 IPA（ipa_soft_simple）承载 simple pipeline 的 3A/去马赛克算法，必须签名
-  local _ipa_dir="$pkgdir/usr/lib/libcamera"
+  # 软 IPA（ipa_soft_simple）承载 simple pipeline 的 3A/去马赛克算法，必须签名。
+  # 注意：package_foo 运行时 $pkgdir 是空暂存目录，_pick 挑出来的文件在
+  # $srcdir/$pkgname/ 下（ALARM 原文 $pkgname/usr/... 依赖 cwd=$srcdir 的约定，
+  # 这里全部显式 $srcdir 绝对路径，避免被 build() 的 cd 污染）
+  local _ipa_dir="$srcdir/$pkgname/usr/lib/libcamera"
   strip "$_ipa_dir"/*.so 2>/dev/null || true
   [[ -e "$_ipa_dir/proxy" ]] && strip "$_ipa_dir/proxy"
   local _key
   _key="$(find "$srcdir/libcamera/libcamera-build" -type f -iname '*ipa-priv-key.pem' | head -n1)"
   [[ -n "$_key" ]] || { error "找不到 IPA 签名私钥（ipa-priv-key.pem）"; exit 1; }
+  shopt -s nullglob
+  local _signed=0
   for _lib in "$_ipa_dir"/*.so; do
     "$srcdir/$pkgbase/src/ipa/ipa-sign.sh" "$_key" "$_lib" "$_lib.sign"
+    _signed=$((_signed + 1))
   done
-  mv -v $pkgname/* "$pkgdir"
+  shopt -u nullglob
+  [[ "$_signed" -gt 0 ]] || { error "IPA 模块目录为空（$_ipa_dir）：_pick 阶段未移交？"; exit 1; }
+  mv -v "$srcdir/$pkgname"/* "$pkgdir"
   install -vDm 644 "$srcdir/$pkgbase/LICENSES/BSD-2-Clause.txt" -t "$pkgdir/usr/share/licenses/$pkgname/"
 }
 
@@ -261,7 +269,7 @@ package_libcamera-tools() {
     libevent
   )
 
-  mv -v $pkgname/* "$pkgdir"
+  mv -v "$srcdir/$pkgname"/* "$pkgdir"
   install -vDm 644 "$srcdir/$pkgbase/LICENSES/{BSD-2-Clause,CC0-1.0}.txt" -t "$pkgdir/usr/share/licenses/$pkgname/"
 }
 
@@ -282,6 +290,6 @@ package_gst-plugin-libcamera() {
     libstdc++
   )
 
-  mv -v $pkgname/* "$pkgdir"
+  mv -v "$srcdir/$pkgname"/* "$pkgdir"
   install -vDm 644 "$srcdir/$pkgbase/LICENSES/{BSD-2-Clause,CC0-1.0}.txt" -t "$pkgdir/usr/share/licenses/$pkgname/"
 }

@@ -168,7 +168,7 @@ build() {
     -D rpi-awb-nn=disabled
     -D v4l2=enabled
     # 兜底：gcc 16 新误报（log.cpp std::mutex 数组越界）不应阻断构建
-    -D cxx_args=-Wno-error
+    -D cpp_args=-Wno-error
   )
   meson setup libcamera-build "${meson_options[@]}"
   meson compile -C libcamera-build

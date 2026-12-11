@@ -62,9 +62,12 @@ makedepends=(
 source=(
   "libcamera::git+$_url#tag=v$pkgver"
   "0009-libcamera-prefer-system-dma-heap.patch"
+  "libcamera-fix-python3.14-macro-redefinition.patch"
 )
-# 补丁随本仓库提交（内容与 elish pmaports 同源逐字一致），完整性由 git 保证
+# 补丁随本仓库提交（0009 与 elish pmaports 同源逐字一致；python3.14 补丁取自
+# ALARM extra——chroot 的 python 3.14 + -Werror 下编译 libcamera 0.7.2 必需）
 sha256sums=('SKIP'
+            'SKIP'
             'SKIP')
 options=('!lto')
 
@@ -83,6 +86,9 @@ prepare() {
 
   # 与 ALARM 一致：给 gen-version.sh 一个确定的版本号（git tag 构建本可自证，双保险）
   printf "%s\n" "$pkgver" > .tarball-version
+
+  # 补丁 0：ALARM 同款 python3.14 宏重定义修复（构建 chroot 是 python 3.14.10）
+  patch -Np1 < "$startdir/libcamera-fix-python3.14-macro-redefinition.patch"
 
   # 补丁 1：system dma-heap 优先（原件来自 elish-port/pmaports/temp/libcamera，逐字复用）
   patch -Np1 < "$startdir/0009-libcamera-prefer-system-dma-heap.patch"
@@ -142,6 +148,9 @@ PYEOF
 }
 
 build() {
+  # makepkg 以 $startdir 为 cwd 跑 build()/package()（prepare 的 cd 不延续），
+  # 必须显式进源码目录；下面 package_* 里的路径也全部以 $srcdir 为基准
+  cd libcamera
   local meson_options=(
     --prefix=/usr
     --buildtype=plain
@@ -178,8 +187,8 @@ package_libcamera() {
   )
   provides=(libcamera.so libcamera-base.so)
 
-  meson install -C libcamera-build --destdir "$pkgdir"
-  install -vDm 644 $pkgbase/LICENSES/{BSD-3-Clause,Linux-syscall-note,MIT}.txt -t "$pkgdir/usr/share/licenses/$pkgname/"
+  meson install -C "$srcdir/libcamera/libcamera-build" --destdir "$pkgdir"
+  install -vDm 644 "$srcdir"/$pkgbase/LICENSES/{BSD-3-Clause,Linux-syscall-note,MIT}.txt -t "$pkgdir/usr/share/licenses/$pkgname/"
 
   (
     cd "$pkgdir"
@@ -218,13 +227,13 @@ package_libcamera-ipa() {
   strip "$_ipa_dir"/*.so 2>/dev/null || true
   [[ -e "$_ipa_dir/proxy" ]] && strip "$_ipa_dir/proxy"
   local _key
-  _key="$(find libcamera-build -type f -iname '*ipa-priv-key.pem' | head -n1)"
+  _key="$(find "$srcdir/libcamera/libcamera-build" -type f -iname '*ipa-priv-key.pem' | head -n1)"
   [[ -n "$_key" ]] || { error "找不到 IPA 签名私钥（ipa-priv-key.pem）"; exit 1; }
   for _lib in "$_ipa_dir"/*.so; do
-    $pkgbase/src/ipa/ipa-sign.sh "$_key" "$_lib" "$_lib.sign"
+    "$srcdir/$pkgbase/src/ipa/ipa-sign.sh" "$_key" "$_lib" "$_lib.sign"
   done
   mv -v $pkgname/* "$pkgdir"
-  install -vDm 644 $pkgbase/LICENSES/BSD-2-Clause.txt -t "$pkgdir/usr/share/licenses/$pkgname/"
+  install -vDm 644 "$srcdir/$pkgbase/LICENSES/BSD-2-Clause.txt" -t "$pkgdir/usr/share/licenses/$pkgname/"
 }
 
 package_libcamera-tools() {
@@ -245,7 +254,7 @@ package_libcamera-tools() {
   )
 
   mv -v $pkgname/* "$pkgdir"
-  install -vDm 644 $pkgbase/LICENSES/{BSD-2-Clause,CC0-1.0}.txt -t "$pkgdir/usr/share/licenses/$pkgname/"
+  install -vDm 644 "$srcdir/$pkgbase/LICENSES/{BSD-2-Clause,CC0-1.0}.txt" -t "$pkgdir/usr/share/licenses/$pkgname/"
 }
 
 package_gst-plugin-libcamera() {
@@ -266,5 +275,5 @@ package_gst-plugin-libcamera() {
   )
 
   mv -v $pkgname/* "$pkgdir"
-  install -vDm 644 $pkgbase/LICENSES/{BSD-2-Clause,CC0-1.0}.txt -t "$pkgdir/usr/share/licenses/$pkgname/"
+  install -vDm 644 "$srcdir/$pkgbase/LICENSES/{BSD-2-Clause,CC0-1.0}.txt" -t "$pkgdir/usr/share/licenses/$pkgname/"
 }

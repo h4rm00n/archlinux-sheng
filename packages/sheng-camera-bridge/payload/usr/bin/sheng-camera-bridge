@@ -1,0 +1,160 @@
+#!/bin/bash
+# sheng-camera-bridge —— 摄像头桥开关
+#
+#   sheng-camera-bridge on      启动桥（摄像头交给 V4L2 应用，如 QQ）
+#   sheng-camera-bridge off     停止桥（释放摄像头，让给 libcamera 应用）
+#   sheng-camera-bridge status  查看状态
+#   sheng-camera-bridge toggle  切换
+#
+# 桥运行时相机被独占：指示灯常亮，plasma-camera / 浏览器 WebRTC 等
+# libcamera 应用不可用。用完请 off。
+#
+# 控制 systemd 单元所需的权限由 polkit 规则
+# /etc/polkit-1/rules.d/49-sheng-camera-bridge.rules 授予（sudo 组免密），
+# 因此普通用户直接执行本命令即可，无需 sudo。
+
+set -u
+UNIT=sheng-camera-bridge.service
+DEV=/dev/video19
+
+usage() {
+	cat <<EOF
+用法: $(basename "$0") {on|off|status|toggle}
+
+  on      启动摄像头桥（QQ 视频通话需要；相机被独占、指示灯亮）
+  off     停止摄像头桥（释放相机，指示灯灭，libcamera 应用可用）
+  status  显示当前状态
+  toggle  在 on/off 之间切换
+EOF
+}
+
+v4l_caps() {
+	if [ -e "$DEV" ]; then
+		udevadm info --query=property --name="$DEV" 2>/dev/null \
+			| sed -n 's/^ID_V4L_CAPABILITIES=//p'
+	else
+		echo "(设备 $DEV 不存在)"
+	fi
+}
+
+# 直接读设备的实时能力位（0x05200001=仅CAPTURE，0x05200002=仅OUTPUT，
+# 0x05200003=两者）。udev 数据库里的 ID_V4L_CAPABILITIES 有更新延迟，
+# 刚启动时读到的是旧值，故以 v4l2-ctl 实时读取为准。
+live_caps() {
+	local val
+	val=$(v4l2-ctl -d "$DEV" --info 2>/dev/null \
+		| sed -n 's/.*Device Caps.*: 0x\([0-9a-fA-F]*\).*/\1/p' | head -n1)
+	case "$val" in
+	05200001) echo "capture" ;;
+	05200002) echo "output" ;;
+	05200003) echo "capture+output" ;;
+	"")       echo "unknown" ;;
+	*)        echo "0x$val" ;;
+	esac
+}
+
+wait_capture() {
+	local i
+	for i in $(seq 20); do
+		[ "$(live_caps)" = "capture" ] && return 0
+		sleep 1
+	done
+	return 1
+}
+
+do_status() {
+	local state caps live
+	if systemctl is-active --quiet "$UNIT"; then
+		state="运行中（相机被独占，指示灯亮；plasma-camera 不可用）"
+	else
+		state="已停止（相机空闲，指示灯灭；QQ 视频通话不可用）"
+	fi
+	caps=$(v4l_caps)
+	live=$(live_caps)
+	printf '摄像头桥：%s\n' "$state"
+	printf '虚拟设备 %s：实时能力=%s（udev 记录:%s）\n' "$DEV" "$live" "${caps:-无}"
+	if systemctl is-active --quiet "$UNIT" && [ "$live" != "capture" ]; then
+		printf '⚠ 服务在跑但设备尚未进入 CAPTURE 状态，检查 journalctl -u %s\n' "$UNIT"
+	fi
+}
+
+run() {
+	local action=$1 out
+	if out=$(systemctl "$action" "$UNIT" 2>&1); then
+		return 0
+	fi
+	printf '%s\n' "$out" >&2
+	if printf '%s' "$out" | grep -qi 'interactive authentication required\|Access denied'; then
+		printf '权限不足。用 sudo 重试，或确认已安装 polkit 规则：\n  /etc/polkit-1/rules.d/49-sheng-camera-bridge.rules\n' >&2
+	fi
+	return 1
+}
+
+# v4l2loopback 模块随 linux-xiaomi-sheng 内核包发布（必须针对运行中的内核
+# 编译，vermagic 逐字匹配）。用官方预编译内核时不包含该模块，此时直接给出
+# 说明，而不是让服务在后台空转报错。
+check_module() {
+	if modinfo v4l2loopback >/dev/null 2>&1; then
+		return 0
+	fi
+	cat >&2 <<'EOF'
+找不到 v4l2loopback 模块。
+
+该模块随 linux-xiaomi-sheng 内核包提供（必须针对运行中的内核编译）。
+改用 custom_build 方式构建内核即可获得；当前内核里没有它。
+EOF
+	return 1
+}
+
+# 需要在 /dev/video19 上做桥接，所以必须先把模块载入。
+load_module() {
+	[ -e "$DEV" ] && return 0
+	if ! out=$(modprobe v4l2loopback 2>&1); then
+		printf 'v4l2loopback 加载失败：%s\n' "$out" >&2
+		return 1
+	fi
+	local i
+	for i in $(seq 10); do
+		[ -e "$DEV" ] && return 0
+		sleep 1
+	done
+	printf '模块已加载但 %s 未出现，检查 /etc/modprobe.d/v4l2loopback.conf\n' "$DEV" >&2
+	return 1
+}
+
+case "${1:-status}" in
+	on)
+		check_module || exit 1
+		load_module || exit 1
+		run start || exit 1
+		if wait_capture; then
+			do_status
+		else
+			printf '⚠ 启动超时：设备未进入 CAPTURE 状态\n' >&2
+			do_status
+			exit 1
+		fi
+		;;
+	off)
+		run stop || exit 1
+		sleep 1
+		do_status
+		;;
+	toggle)
+		if systemctl is-active --quiet "$UNIT"; then
+			exec "$0" off
+		else
+			exec "$0" on
+		fi
+		;;
+	status)
+		do_status
+		;;
+	-h|--help|help)
+		usage
+		;;
+	*)
+		usage
+		exit 1
+		;;
+esac

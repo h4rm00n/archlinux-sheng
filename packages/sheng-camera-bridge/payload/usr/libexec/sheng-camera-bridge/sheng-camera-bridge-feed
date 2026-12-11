@@ -1,0 +1,93 @@
+#!/bin/bash
+# sheng-camera-bridge-feed
+# 把一颗 libcamera 相机喂给 v4l2loopback 虚拟摄像头，供只认 V4L2 的应用
+# （如腾讯 QQ 的 PPAPI 视频插件）使用。
+#
+# 为什么用 libcamerasrc 而不是 pipewiresrc：
+#   pipewiresrc 依赖用户级 PipeWire/WirePlumber 会话，且 libcamera 节点被重新
+#   协商时会静默卡死（进程存活、fd 在、设备仍宣告 CAPTURE，但不出帧）。直接
+#   用 libcamerasrc 由本进程自己持有 libcamera，可做成纯系统级服务。
+#
+# 为什么必须"有写者"：
+#   v4l2loopback 在 exclusive_caps=1 时，只有存在写者才把设备宣告为 CAPTURE；
+#   无写者时宣告为 OUTPUT，Chromium/Electron 系应用会直接忽略该设备。
+
+set -u
+
+DEV=${BRIDGE_DEV:-/dev/video19}
+CAM_KEY=${BRIDGE_CAM_KEY:-cci@ac16000/i2c-bus@1/camera@10}
+W=${BRIDGE_W:-640}
+H=${BRIDGE_H:-480}
+FPS=${BRIDGE_FPS:-30}
+STALL_S=${BRIDGE_STALL_S:-15}
+CHECK_S=5
+LOG=/var/log/sheng-camera-bridge.log
+
+log() { echo "$(date '+%F %T') $*" | tee -a "$LOG"; }
+cpu_ticks() { awk '{print $14+$15}' "/proc/$1/stat" 2>/dev/null; }
+
+# --- 前置：模块与设备 ---
+if ! lsmod | grep -q '^v4l2loopback'; then
+	log "loading v4l2loopback"
+	modprobe v4l2loopback || { log "modprobe v4l2loopback failed"; exit 1; }
+fi
+
+for _ in $(seq 30); do
+	[ -e "$DEV" ] && break
+	sleep 1
+done
+if [ ! -e "$DEV" ]; then
+	log "device $DEV not present, giving up"
+	exit 1
+fi
+
+# --- 相机标识：从 libcamera 列表里按 CCI/I2C 路径匹配，避免硬编码全路径 ---
+find_camera() {
+	cam -l 2>/dev/null \
+		| sed -n 's/.*(\(\/base\/.*\)).*/\1/p' \
+		| grep -F "$CAM_KEY" \
+		| head -n1
+}
+
+log "=== bridge feed starting (dev=$DEV cam_key=$CAM_KEY ${W}x${H}@${FPS}) ==="
+
+while true; do
+	CAM=$(find_camera)
+	if [ -z "$CAM" ]; then
+		log "no camera matching '$CAM_KEY', retry in 5s"
+		sleep 5
+		continue
+	fi
+
+	log "start feed: $CAM"
+	gst-launch-1.0 -e libcamerasrc camera-name="$CAM" \
+		! videoconvert \
+		! video/x-raw,format=YUY2,width="$W",height="$H",framerate="$FPS"/1 \
+		! v4l2sink device="$DEV" sync=false >>"$LOG" 2>&1 &
+	GPID=$!
+
+	sleep 3
+	LAST=$(cpu_ticks "$GPID")
+	STALL=0
+	while kill -0 "$GPID" 2>/dev/null; do
+		sleep "$CHECK_S"
+		kill -0 "$GPID" 2>/dev/null || break
+		NOW=$(cpu_ticks "$GPID")
+		[ -z "$NOW" ] && break
+		if [ "$NOW" = "$LAST" ]; then
+			STALL=$((STALL + CHECK_S))
+			if [ "$STALL" -ge "$STALL_S" ]; then
+				log "writer stalled ${STALL}s -> restart"
+				kill -9 "$GPID" 2>/dev/null
+				wait "$GPID" 2>/dev/null
+				break
+			fi
+		else
+			STALL=0
+			LAST=$NOW
+		fi
+	done
+
+	log "feed down, restart in 3s"
+	sleep 3
+done

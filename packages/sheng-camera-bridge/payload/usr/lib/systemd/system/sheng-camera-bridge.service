@@ -1,0 +1,24 @@
+[Unit]
+Description=Xiaomi Pad 6S Pro camera bridge (libcamera -> v4l2loopback)
+After=systemd-modules-load.service
+Wants=systemd-modules-load.service
+
+[Service]
+Type=simple
+ExecStart=/usr/libexec/sheng-camera-bridge/sheng-camera-bridge-feed
+Restart=always
+RestartSec=5
+
+# libcamera 需要访问 CAMSS 全部节点（media0 + video* + 全部 v4l-subdev*）与 GPU
+# （EGL 去马赛克）。⚠️ 不要用 DeviceAllow= 白名单：一旦出现该指令 systemd 会把
+# DevicePolicy 切成 closed，漏掉的 subdev 会让 cam -l 枚举不到相机（实测踩坑）。
+SupplementaryGroups=video render
+
+ProtectSystem=strict
+ProtectHome=read-only
+ReadWritePaths=/var/log
+NoNewPrivileges=yes
+PrivateDevices=no
+
+[Install]
+WantedBy=multi-user.target

@@ -108,7 +108,9 @@ on:
         description: '内核来源（custom 分区模式不支持 prebuilt）'
         required: true
         type: choice
-        default: 'prebuilt'
+        # h4rm00n fork 默认改为 custom_build：v4l2loopback（camera-bridge 依赖）
+        # 必须与内核同树编译，且内核走自有 fork（sheng-7.3.6）
+        default: 'custom_build'
         options:
           - 'prebuilt'
           - 'custom_build'
@@ -116,12 +118,12 @@ on:
         description: '自定义内核仓库（kernel_source=custom_build 时使用）'
         required: false
         type: string
-        default: 'https://github.com/ianchb/sm8550-mainline'
+        default: 'https://github.com/h4rm00n/sm8550-mainline-sheng'
       kernel_branch:
         description: '内核分支'
         required: false
         type: string
-        default: 'sheng-7.2.6'
+        default: 'sheng-7.3.6'
       kernel_config:
         description: '内核配置文件（仓库内文件名）'
         required: false
@@ -374,6 +376,19 @@ jobs:
       - name: Collect sheng-devauth
         uses: actions/download-artifact@v8
         with: { name: sheng-devauth-pkg, path: pkgs }
+      # --- h4rm00n fork 新增四包 ---
+      - name: Collect libcamera (sheng patched)
+        uses: actions/download-artifact@v8
+        with: { name: libcamera-sheng-pkg, path: pkgs }
+      - name: Collect sheng-devauth-online-fix
+        uses: actions/download-artifact@v8
+        with: { name: sheng-devauth-online-fix-pkg, path: pkgs }
+      - name: Collect sheng-camera-bridge
+        uses: actions/download-artifact@v8
+        with: { name: sheng-camera-bridge-pkg, path: pkgs }
+      - name: Collect sheng-wlan-mac
+        uses: actions/download-artifact@v8
+        with: { name: sheng-wlan-mac-pkg, path: pkgs }
       # SDDM（显示管理器）：只有 holo-core 模式需要 —— Holo 源里没有任何显示管理器，
       # 由本仓库自己 makepkg 构建（见 _packages.yml 的 build-sddm 作业 + packages/sddm/）。
       - name: Collect sddm (holo-core only, optional)

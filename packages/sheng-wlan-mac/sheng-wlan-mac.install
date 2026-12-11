@@ -1,0 +1,7 @@
+post_install() {
+  cat <<EOF
+sheng-wlan-mac 已安装：出厂 MAC 经 persist 分区（/mnt/sheng-persist/kiwi_v2/wlan_mac.bin）恢复。
+验证：重启两次后 `ip -br link show wlp1s0` 的 MAC 应稳定一致；
+      若每次重启变化，检查 systemctl status sheng-wlan 与 /mnt/sheng-persist 是否挂载。
+EOF
+}

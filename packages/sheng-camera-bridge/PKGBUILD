@@ -1,0 +1,48 @@
+# Maintainer: h4rm00n
+# 来源：h4rm00n/debian-sheng 的 sheng-camera-bridge 包（Debian 目录树）payload 平移
+# 作用：把 libcamera 相机经 gstreamer (libcamerasrc → videoconvert → v4l2sink) 喂进
+#   v4l2loopback 虚拟设备，供只认原生 V4L2 的应用（QQ 的 PPAPI 视频采集）使用。
+#   `sheng-camera-bridge on|off|status|toggle` 手动开关，polkit 免密（wheel 组）。
+# Arch 侧差异：
+#   * v4l2loopback 内核模块不在此包——必须与运行内核同树编译，随 linux-xiaomi-sheng
+#     （custom_build 路径，见 scripts/stage-kernel.sh）发布；用 prebuilt 内核则桥不可用
+#   * polkit 规则在 wheel 组基础上保留 sudo 兼容（Debian 用 sudo 组，Arch 是 wheel）
+#   * 依赖里的 gst-plugin-libcamera（ALARM 仓库包，libcamerasrc 的提供者）已被本仓库
+#     自建的 libcamera-sheng 同名替换——SONAME 一致，gstreamer 插件可直接加载
+#   * 服务默认不自启（相机空闲、指示灯灭、libcamera 应用可用），与现役约定一致
+pkgname=sheng-camera-bridge
+pkgver=1.0
+pkgrel=2
+pkgdesc="Bridge libcamera cameras to a V4L2 loopback device for V4L2-only apps (QQ) on Xiaomi Pad 6S Pro (sheng)"
+arch=('aarch64')
+url="https://github.com/h4rm00n/debian-sheng"
+license=('MIT')
+depends=(
+  'libcamera-tools'        # cam -l（按 CCI/I2C 路径匹配相机）
+  'gstreamer'              # gst-launch-1.0
+  'gst-plugins-base'       # videoconvert
+  'gst-plugins-good'       # v4l2sink
+  'gst-plugin-libcamera'   # libcamerasrc
+  'v4l-utils'              # v4l2-ctl（实时能力位读取）
+  'polkit'
+  'systemd'
+)
+options=('!strip' '!debug' '!lto')
+install=sheng-camera-bridge.install
+
+package() {
+  install -Dm755 "$startdir/payload/usr/bin/sheng-camera-bridge" \
+                 "$pkgdir/usr/bin/sheng-camera-bridge"
+  install -Dm755 "$startdir/payload/usr/libexec/sheng-camera-bridge/sheng-camera-bridge-feed" \
+                 "$pkgdir/usr/libexec/sheng-camera-bridge/sheng-camera-bridge-feed"
+  install -Dm644 "$startdir/payload/usr/lib/systemd/system/sheng-camera-bridge.service" \
+                 "$pkgdir/usr/lib/systemd/system/sheng-camera-bridge.service"
+  install -Dm644 "$startdir/payload/etc/modprobe.d/v4l2loopback.conf" \
+                 "$pkgdir/usr/lib/modprobe.d/v4l2loopback.conf"
+  install -Dm644 "$startdir/payload/etc/modules-load.d/v4l2loopback.conf" \
+                 "$pkgdir/usr/lib/modules-load.d/v4l2loopback.conf"
+  install -Dm644 "$startdir/payload/etc/polkit-1/rules.d/49-sheng-camera-bridge.rules" \
+                 "$pkgdir/usr/share/polkit-1/rules.d/49-sheng-camera-bridge.rules"
+  install -Dm644 "$startdir/payload/usr/share/doc/sheng-camera-bridge/README.md.gz" \
+                 "$pkgdir/usr/share/doc/sheng-camera-bridge/README.md.gz"
+}

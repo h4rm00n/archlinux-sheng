@@ -48,6 +48,33 @@ echo "[stage-kernel] 安装模块 -> $STAGE/usr/lib/modules/$KVER"
 make -C "$SRC" -j"$JOBS" ARCH=arm64 LLVM=1 INSTALL_MOD_PATH="$STAGE/usr" modules_install
 rm -rf "$STAGE/usr/lib/modules/$KVER/build" "$STAGE/usr/lib/modules/$KVER/source"
 
+# ---------------------------------------------------------------------------
+# v4l2loopback（sheng-camera-bridge 的内核侧依赖）：vermagic 必须与刚编好的内核
+# 逐字一致，因此只在本脚本（custom_build 路径）里对同一棵树外部模块方式编译；
+# 不走 DKMS（镜像内无内核头包）。模块装入 extra/ 后必须重跑 depmod——
+# modules_install 自带的 depmod 先于本次安装执行，否则 modules.dep 不含该模块。
+# ---------------------------------------------------------------------------
+if [[ "${V4L2LOOPBACK:-1}" == "1" ]]; then
+  echo "[stage-kernel] 编译 v4l2loopback (v0.15.4)"
+  V4L_SRC="$SRC/../v4l2loopback"
+  [[ -d "$V4L_SRC" ]] || git clone --depth 1 --branch v0.15.4 \
+    https://github.com/umlaeute/v4l2loopback "$V4L_SRC"
+  make -C "$SRC" M="$V4L_SRC" ARCH=arm64 LLVM=1 -j"$JOBS" modules
+  install -Dm644 "$V4L_SRC/v4l2loopback.ko" \
+    "$STAGE/usr/lib/modules/$KVER/extra/v4l2loopback.ko"
+  depmod -b "$STAGE/usr" "$KVER"
+  grep -q "extra/v4l2loopback.ko" \
+    "$STAGE/usr/lib/modules/$KVER/modules.dep" \
+    || { echo "[stage-kernel] modules.dep 未收录 v4l2loopback" >&2; exit 1; }
+  VM="$(modinfo -F vermagic "$STAGE/usr/lib/modules/$KVER/extra/v4l2loopback.ko")"
+  case "$VM" in
+    "$KVER "*) echo "[stage-kernel] v4l2loopback vermagic OK: $VM" ;;
+    *) echo "[stage-kernel] vermagic 不匹配: $VM" >&2; exit 1 ;;
+  esac
+else
+  echo "[stage-kernel] V4L2LOOPBACK=0，跳过 v4l2loopback（sheng-camera-bridge 将不可用）"
+fi
+
 install -d "$STAGE/boot"
 cat "$SRC/arch/arm64/boot/Image.gz" \
     "$SRC/arch/arm64/boot/dts/qcom/sm8550-xiaomi-sheng.dtb" \

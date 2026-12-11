@@ -75,12 +75,18 @@ done
 #        :: linux-xiaomi-sheng-... and linux-aarch64-... are in conflict (linux)
 #      所以必须在这里显式先删掉（-Rdd 跳过依赖检查）。
 # ---------------------------------------------------------------------------
-for name in libssc iio-sensor-proxy linux-aarch64 linux; do
+for name in libssc iio-sensor-proxy linux-aarch64 linux \
+            libcamera libcamera-ipa libcamera-tools gst-plugin-libcamera \
+            libcamera-docs python-libcamera; do
   if pac_installed "$name"; then
     warn "移除 $name（$(pac_version "$name")）：与本地包同名/冲突，改由本仓库提供"
     pacman -Rdd --noconfirm --color never "$name" || warn "移除 $name 失败（继续）"
   fi
 done
+# libcamera 家族说明：packages/libcamera-sheng 按同版本（0.7.2）同分包结构自建，
+# 含两枚 sheng 相机补丁（system-dma-heap 优先 + simple pipeline 跳过 s5kjn1
+# Tetracell 模式）。SONAME 与仓库版一致 → pipewire 等反向依赖无感；若 ALARM 滚动
+# 到了更新版本，上面的 -Rdd 保证本地 0.7.2 能顶上（随后 IgnorePkg 钉住防升版）。
 
 mapfile -t fw_pkgs < <(pacman -Qq --color never 2>/dev/null | grep -E '^linux-firmware' || true)
 if [[ "${#fw_pkgs[@]}" -gt 0 ]]; then
@@ -142,6 +148,10 @@ else
 fi
 if [[ -f /usr/lib/systemd/system/sheng-devauth.service ]]; then
   systemctl enable sheng-devauth.service || warn "启用 sheng-devauth 失败"
+fi
+if [[ -f /usr/lib/systemd/system/sheng-wlan.service ]]; then
+  # 出厂 WLAN MAC 恢复（persist 挂载后再加载 ath12k_wifi7）；sheng-wlan-mac 包
+  systemctl enable sheng-wlan.service || warn "启用 sheng-wlan 失败"
 fi
 if [[ -f /usr/lib/systemd/system/xiaomi-mipps-auth.service ]]; then
   systemctl enable xiaomi-mipps-auth.service || warn "启用 xiaomi-mipps-auth 失败"

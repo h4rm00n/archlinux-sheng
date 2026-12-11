@@ -1,0 +1,36 @@
+# Maintainer: h4rm00n
+# 来源：h4rm00n/debian-sheng 的 patches/sheng-wlan.{conf,service}（上游 ianchb 3d4890b）
+# 作用：sheng 的出厂 WiFi MAC 存在 Android persist 分区（kiwi_v2/wlan_mac.bin），主线
+#   ath12k 不会自动去读。ianchb 内核补丁（a709adc4，sheng-7.3.6 树内自带）让驱动在
+#   probe 时从固件路径 /usr/lib/firmware/ath12k/WCN7850/hw2.0/wlan_mac.bin 读出厂 MAC；
+#   本包三件事：
+#   1) 装符号链接：固件路径 → /mnt/sheng-persist/kiwi_v2/wlan_mac.bin（persist 挂载后可达）
+#   2) blacklist ath12k_wifi7：阻止 udev 在 persist 挂载前自动加载驱动（probe 只读一次）
+#   3) sheng-wlan.service：RequiresMountsFor=/mnt/sheng-persist，确认固件路径可读后
+#      再 modprobe，Before=NetworkManager
+# 配套：/mnt/sheng-persist 的 fstab 挂载行与挂载点目录由 workflow 侧
+#   （scripts/in-chroot/40-system-config.sh）写入——与 debian-sheng 流水线同构。
+# 验证：重启两次 `ip -br link show wlp1s0` MAC 应稳定为出厂值；每次变化=时序没打上。
+pkgname=sheng-wlan-mac
+pkgver=1.0
+pkgrel=1
+pkgdesc="Restore factory WLAN MAC from persist partition for WCN7850 (sheng): wlan_mac.bin symlink + deferred ath12k load"
+arch=('aarch64')
+url="https://github.com/ianchb/debian-sheng"
+license=('MIT')
+depends=('firmware-xiaomi-sheng')
+options=('!strip' '!debug' '!lto')
+
+package() {
+  # 单元与 modprobe 黑名单
+  install -Dm644 "$startdir/payload/usr/lib/systemd/system/sheng-wlan.service" \
+                 "$pkgdir/usr/lib/systemd/system/sheng-wlan.service"
+  install -Dm644 "$startdir/payload/usr/lib/modprobe.d/sheng-wlan.conf" \
+                 "$pkgdir/usr/lib/modprobe.d/sheng-wlan.conf"
+
+  # 固件路径符号链接（目标在 persist 挂载后才存在，符号链接本身可静态打包；
+  # pacman 记录为 symlink，不属于固件包的任何文件路径，无冲突）
+  install -d "$pkgdir/usr/lib/firmware/ath12k/WCN7850/hw2.0"
+  ln -s /mnt/sheng-persist/kiwi_v2/wlan_mac.bin \
+        "$pkgdir/usr/lib/firmware/ath12k/WCN7850/hw2.0/wlan_mac.bin"
+}

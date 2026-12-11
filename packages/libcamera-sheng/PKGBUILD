@@ -1,0 +1,270 @@
+# Maintainer: h4rm00n
+# 来源：ALARM extra/libcamera 0.7.2（archlinuxarm/PKGBUILDs）+ 本仓库两枚 sheng 相机补丁
+#
+# 为什么自建：sheng 主摄 s5kjn1 在 libcamera 上有两个已定位的坑
+#   1) DmaBufAllocator providerInfos CMA 优先且无回退（上游 master 仍未修）——
+#      全分辨率 buffer 集 > 内核 linux,cma 768MB → EBUSY（deb 0.7.2-1.1 修复）
+#   2) simple pipeline 不应把 s5kjn1 的 8160x6120 模式交给软 ISP——该模式实为
+#      Tetracell quad-bayer 原生输出，驱动误标 SGRBG10，软/硬去马赛克都会废
+#      （deb 0.7.2-1.2 修复；50MP 请求自动落 4072x3060 真 Bayer 模式）
+# 两枚补丁的出处与细节见 sheng 相机台账（设备 /root/build/debian/patches/，
+# skip 补丁原件在设备上，此处为按台账语义的等价重建，待与原件 diff）。
+#
+# 打包策略：与 ALARM 同版本同分包结构（libcamera/libcamera-ipa/libcamera-tools/
+# gst-plugin-libcamera），SONAME 完全一致 → 直接替换仓库包，pipewire 等反向依赖
+# 不受影响；仓库后续滚动升版由 40-system-config.sh 写入的 IgnorePkg 兜底。
+#   * 不构建 docs / python 绑定 / qcam（镜像用不到，砍依赖树）
+#   * libcamera-docs / python-libcamera 不产出：仓库版若已安装由 30-device-packages
+#     的 -Rdd 清理逻辑移除
+#   * IPA 模块必须按上游方式 strip 后重新签名（options=!strip + ipa-sign.sh），
+#     否则软 IPA 在设备上加载失败
+pkgbase=libcamera
+pkgname=(
+  libcamera
+  libcamera-ipa
+  libcamera-tools
+  gst-plugin-libcamera
+)
+pkgver=0.7.2
+pkgrel=5
+pkgdesc="A complex camera support library (sheng: system-dma-heap first + skip s5kjn1 Tetracell mode)"
+arch=('aarch64')
+url="https://libcamera.org/"
+_url=https://git.libcamera.org/libcamera/libcamera.git
+license=(
+  Apache-2.0
+  CC0-1.0
+  'GPL-2.0-only WITH Linux-syscall-note'
+  GPL-2.0-or-later
+  LGPL-2.1-or-later
+  'GPL-2.0-or-later WITH Linux-syscall-note OR BSD-3-Clause'
+  'GPL-2.0-or-later WITH Linux-syscall-note OR MIT'
+)
+makedepends=(
+  git
+  meson
+  ninja
+  python
+  python-jinja
+  python-ply
+  python-pyyaml
+  libyaml
+  openssl
+  libdrm
+  libjpeg-turbo
+  libtiff
+  libyuv
+  libelf
+  libglvnd
+  systemd
+  gst-plugins-base
+)
+source=(
+  "libcamera::git+$_url#tag=v$pkgver"
+  "0009-libcamera-prefer-system-dma-heap.patch"
+)
+# 补丁随本仓库提交（内容与 elish pmaports 同源逐字一致），完整性由 git 保证
+sha256sums=('SKIP'
+            'SKIP')
+options=('!lto')
+
+_pick() {
+  local p="$1" f d; shift
+  for f; do
+    d="$srcdir/$p/${f#$pkgdir/}"
+    mkdir -p "$(dirname "$d")"
+    mv "$f" "$d"
+    rmdir -p --ignore-fail-on-non-empty "$(dirname "$f")"
+  done
+}
+
+prepare() {
+  cd libcamera
+
+  # 与 ALARM 一致：给 gen-version.sh 一个确定的版本号（git tag 构建本可自证，双保险）
+  printf "%s\n" "$pkgver" > .tarball-version
+
+  # 补丁 1：system dma-heap 优先（原件来自 elish-port/pmaports/temp/libcamera，逐字复用）
+  patch -Np1 < "$startdir/0009-libcamera-prefer-system-dma-heap.patch"
+  # 硬校验：system 必须排在 linux,cma 之前（上游若已改写顺序则此校验会拦住错包）
+  local _sys _cma
+  _sys=$(grep -n '"/dev/dma_heap/system"' src/libcamera/dma_buf_allocator.cpp | head -n1 | cut -d: -f1)
+  _cma=$(grep -n '"/dev/dma_heap/linux,cma"' src/libcamera/dma_buf_allocator.cpp | head -n1 | cut -d: -f1)
+  [[ -n "$_sys" && -n "$_cma" && "$_sys" -lt "$_cma" ]] || {
+    error "prefer-system-dma-heap 补丁未生效（堆顺序校验失败）"
+    exit 1
+  }
+
+  # 补丁 2：simple pipeline 跳过 s5kjn1 8160x6120 Tetracell 模式。
+  # 用脚本插入而非 .patch 文件：0.7.2 的该循环为 4 行固定形态，脚本按内容匹配
+  # （行号无关、tab 敏感），匹配不到直接报错——静默丢补丁会让主摄 50MP 出灰图。
+  python3 - "$srcdir/libcamera" <<'PYEOF'
+import sys, pathlib
+root = pathlib.Path(sys.argv[1])
+p = root / "src/libcamera/pipeline/simple/simple.cpp"
+s = p.read_text()
+marker = "skip-s5kjn1-tetracell"
+if marker in s:
+    print("libcamera-sheng: skip 补丁已存在，跳过")
+    raise SystemExit(0)
+old = (
+    "\tfor (unsigned int code : sensor_->mbusCodes()) {\n"
+    "\t\tfor (const Size &size : sensor_->sizes(code))\n"
+    "\t\t\ttryPipeline(code, size);\n"
+    "\t}"
+)
+new = (
+    "\tfor (unsigned int code : sensor_->mbusCodes()) {\n"
+    "\t\tfor (const Size &size : sensor_->sizes(code)) {\n"
+    "\t\t\t/* skip-s5kjn1-tetracell: s5kjn1 8160x6120 native mode is Tetracell\n"
+    "\t\t\t * quad-bayer (driver mislabels it SGRBG10); debayering it as plain\n"
+    "\t\t\t * Bayer produces garbage in both soft and hard ISP. Cap the main\n"
+    "\t\t\t * camera at the true-Bayer binning modes (4K/12.5MP) until the\n"
+    "\t\t\t * kernel driver gains a remosaic path or a corrected mode table. */\n"
+    "\t\t\tif (sensor_->model() == \"s5kjn1\" && size.width == 8160)\n"
+    "\t\t\t\tcontinue;\n"
+    "\t\t\ttryPipeline(code, size);\n"
+    "\t\t}\n"
+    "\t}"
+)
+n = s.count(old)
+if n != 1:
+    print(f"libcamera-sheng: 模式枚举循环匹配到 {n} 处（预期 1），simple.cpp 布局已变，需人工重做补丁",
+          file=sys.stderr)
+    raise SystemExit(1)
+p.write_text(s.replace(old, new))
+print("libcamera-sheng: skip 补丁已插入")
+PYEOF
+  grep -q "skip-s5kjn1-tetracell" src/libcamera/pipeline/simple/simple.cpp || {
+    error "skip-s5kjn1-tetracell 补丁未生效（marker 校验失败）"
+    exit 1
+  }
+}
+
+build() {
+  local meson_options=(
+    --prefix=/usr
+    --buildtype=plain
+    -D documentation=disabled
+    -D test=false
+    -D qcam=disabled
+    -D tracing=disabled
+    -D android=disabled
+    -D rpi-awb-nn=disabled
+    -D v4l2=enabled
+  )
+  meson setup libcamera-build "${meson_options[@]}"
+  meson compile -C libcamera-build
+}
+
+package_libcamera() {
+  depends=(
+    glibc
+    gnutls
+    libcamera-ipa
+    libelf
+    libgcc
+    libglvnd
+    libstdc++
+    libunwind
+    libyaml
+    libyuv
+    sh
+    systemd-libs libudev.so
+  )
+  optdepends=(
+    'gst-plugin-libcamera: GStreamer plugin'
+    'libcamera-tools: for applications'
+  )
+  provides=(libcamera.so libcamera-base.so)
+
+  meson install -C libcamera-build --destdir "$pkgdir"
+  install -vDm 644 $pkgbase/LICENSES/{BSD-3-Clause,Linux-syscall-note,MIT}.txt -t "$pkgdir/usr/share/licenses/$pkgname/"
+
+  (
+    cd "$pkgdir"
+    # IPA 模块整体移交 libcamera-ipa（usr/lib/libcamera/ = IPA .so + proxy）
+    _pick $pkgbase-ipa usr/lib/libcamera/
+    # 工具：qcam/tests 关闭后只有 cam（libcamera-bug-report 存在才收）
+    local _tools=(usr/bin/cam)
+    [[ -e usr/bin/libcamera-bug-report ]] && _tools+=(usr/bin/libcamera-bug-report)
+    _pick $pkgbase-tools "${_tools[@]}"
+    # GStreamer 插件（libcamerasrc）单独成包，camera-bridge 依赖它
+    _pick gst-plugin-$pkgbase usr/lib/gstreamer-*
+    # docs/python 绑定未构建，无可挑选
+  )
+}
+
+package_libcamera-ipa() {
+  pkgdesc+=" - signed IPA"
+  license=(
+    BSD-2-Clause
+    CC-BY-SA-4.0
+    CC0-1.0
+    GPL-2.0-or-later
+    LGPL-2.1-or-later
+  )
+  depends=(
+    glibc
+    libcamera libcamera.so libcamera-base.so
+    libgcc
+    libstdc++
+  )
+  # stripping requires re-signing of IPA libs, so we do it manually
+  options=(!strip)
+
+  # 软 IPA（ipa_soft_simple）承载 simple pipeline 的 3A/去马赛克算法，必须签名
+  local _ipa_dir="$pkgdir/usr/lib/libcamera"
+  strip "$_ipa_dir"/*.so 2>/dev/null || true
+  [[ -e "$_ipa_dir/proxy" ]] && strip "$_ipa_dir/proxy"
+  local _key
+  _key="$(find libcamera-build -type f -iname '*ipa-priv-key.pem' | head -n1)"
+  [[ -n "$_key" ]] || { error "找不到 IPA 签名私钥（ipa-priv-key.pem）"; exit 1; }
+  for _lib in "$_ipa_dir"/*.so; do
+    $pkgbase/src/ipa/ipa-sign.sh "$_key" "$_lib" "$_lib.sign"
+  done
+  mv -v $pkgname/* "$pkgdir"
+  install -vDm 644 $pkgbase/LICENSES/BSD-2-Clause.txt -t "$pkgdir/usr/share/licenses/$pkgname/"
+}
+
+package_libcamera-tools() {
+  pkgdesc+=" - tools (cam)"
+  license=(
+    BSD-2-Clause
+    CC0-1.0
+    GPL-2.0-or-later
+    LGPL-2.1-or-later
+  )
+  depends=(
+    glibc
+    libcamera libcamera.so libcamera-base.so
+    libgcc
+    libstdc++
+    libdrm
+    libevent
+  )
+
+  mv -v $pkgname/* "$pkgdir"
+  install -vDm 644 $pkgbase/LICENSES/{BSD-2-Clause,CC0-1.0}.txt -t "$pkgdir/usr/share/licenses/$pkgname/"
+}
+
+package_gst-plugin-libcamera() {
+  pkgdesc+=" - GStreamer plugin (libcamerasrc)"
+  license=(
+    BSD-2-Clause
+    CC0-1.0
+    GPL-2.0-or-later
+    LGPL-2.1-or-later
+    LGPL-2.1-or-later
+  )
+  depends=(
+    glibc
+    gst-plugins-base-libs
+    libcamera libcamera.so libcamera-base.so
+    libgcc
+    libstdc++
+  )
+
+  mv -v $pkgname/* "$pkgdir"
+  install -vDm 644 $pkgbase/LICENSES/{BSD-2-Clause,CC0-1.0}.txt -t "$pkgdir/usr/share/licenses/$pkgname/"
+}

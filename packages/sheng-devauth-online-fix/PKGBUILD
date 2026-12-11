@@ -1,0 +1,34 @@
+# Maintainer: h4rm00n
+# 来源：h4rm00n 的 sheng-devauth-online-fix 1.5（Debian 一键包，2026-12-07 在 sheng 实测
+#       键盘认证链完整恢复的那份）逐字平移。
+# 作用：HyperOS OTA 升级键盘 MCU 固件后需要在线派生密钥（devauth cmd 0x2010 / keymeta
+#       0x40000002）。本包三件事：
+#   1) 用 OS3.0.306 OTA 重提取的 squash 版 TA 覆盖固件包的 devauth.mbn（md5 钉死，
+#      覆盖前快照 stock 供卸载还原）
+#   2) 用打补丁的 xiaomi_devauth（支持 cmd 0x2010）覆盖 sheng-devauth 包的二进制
+#   3) 若 /mnt/vendor/persist/data/devauth 键盘链缺失，从共享 persist 分区（partlabel
+#      persist，Debian 侧挂 /mnt/sheng-persist）种子；qteesupplicant 无 CAP_DAC_OVERRIDE，
+#      种子后必须归一化 root:root 700/600（键内文件名是 hex 串，勿按解码名匹配）
+# Arch 差异：Debian 的 apt-mark hold → 镜像侧由 40-system-config.sh 写 IgnorePkg 兜底；
+#   pacman 文件冲突是硬失败，因此本包**不直接拥有**被覆盖路径（/usr/bin/xiaomi_devauth、
+#   .../devauth.mbn），全部经 scriptlet 拷贝——与 deb 的 postinst 设计同构。
+# 依赖声明保证 pacman 事务内安装顺序：sheng-devauth 与固件先落位，post_install 才能钉住。
+pkgname=sheng-devauth-online-fix
+pkgver=1.5
+pkgrel=1
+pkgdesc="Keyboard auth online-key fix for Xiaomi Pad 6S Pro (sheng): HyperOS3 OS3.0.306 TA + patched xiaomi_devauth (cmd 0x2010)"
+arch=('aarch64')
+url="https://github.com/h4rm00n/debian-sheng"
+license=('custom')
+depends=('sheng-devauth' 'firmware-xiaomi-sheng')
+options=('!strip' '!debug' '!lto')
+install=sheng-devauth-online-fix.install
+
+package() {
+  install -Dm644 "$startdir/payload/usr/lib/sheng-devauth-online-fix/devauth-hyperos3-squashed.mbn" \
+                 "$pkgdir/usr/lib/sheng-devauth-online-fix/devauth-hyperos3-squashed.mbn"
+  install -Dm644 "$startdir/payload/usr/lib/sheng-devauth-online-fix/devauth-community.mbn" \
+                 "$pkgdir/usr/lib/sheng-devauth-online-fix/devauth-community.mbn"
+  install -Dm755 "$startdir/payload/usr/lib/sheng-devauth-online-fix/xiaomi_devauth.online" \
+                 "$pkgdir/usr/lib/sheng-devauth-online-fix/xiaomi_devauth.online"
+}

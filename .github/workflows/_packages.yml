@@ -853,3 +853,167 @@ jobs:
   # 需要一次性排查时，可在本地跑：sudo scripts/host/21-build-pkg.sh --all（先备好 deb 载荷）。
   # ---------------------------------------------------------------------------
 
+
+  # ===========================================================================
+  # h4rm00n fork 新增的 4 个包：
+  #   * libcamera-sheng        —— 自建 libcamera 0.7.2（system-dma-heap 优先 +
+  #                               simple pipeline 跳过 s5kjn1 Tetracell 模式），
+  #                               同版本同分包结构替换 ALARM extra（SONAME 一致，
+  #                               pipewire 反向依赖无感）；编译 ~15-25 分钟
+  #   * sheng-devauth-online-fix —— 键盘认证在线密钥修复 v1.5（TA/二进制 payload，
+  #                               scriptlet 钉文件+种子 keychain；纯打包，秒级）
+  #   * sheng-camera-bridge    —— libcamera→v4l2loopback 桥（纯打包；内核模块由
+  #                               stage-kernel.sh 随 custom 内核构建）
+  #   * sheng-wlan-mac         —— 出厂 WLAN MAC 恢复三件套（纯打包）
+  # ===========================================================================
+  build-libcamera-sheng:
+    name: Build libcamera (sheng patched)
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 150
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          repository: ${{ inputs.source_repo }}
+      - name: Install Host Tools
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq curl git zstd xz-utils
+      - name: Restore ALARM Build Chroot
+        id: alarmcache
+        uses: actions/cache@v6
+        with:
+          path: .chroot-cache/chroot.tar.zst
+          key: chroot-v3-${{ inputs.rootfs_base }}-${{ runner.arch }}-${{ hashFiles('scripts/host/20-alarm-chroot.sh', 'scripts/common/distro-env.sh', 'scripts/host/alarm-lib.sh', 'scripts/host/holo-lib.sh') }}
+      - name: Prepare ALARM Chroot
+        env:
+          ALARM_CHROOT_TAR: .chroot-cache/chroot.tar.zst
+        run: |
+          chmod +x scripts/host/20-alarm-chroot.sh
+          sudo env ROOTFS_BASE="$ROOTFS_BASE" ALARM_CHROOT_TAR="$ALARM_CHROOT_TAR" bash scripts/host/20-alarm-chroot.sh
+      - name: Build (makepkg)
+        run: |
+          chmod +x scripts/host/21-build-pkg.sh
+          sudo env ROOTFS_BASE="$ROOTFS_BASE" bash scripts/host/21-build-pkg.sh libcamera-sheng
+      - name: Save ALARM Build Chroot
+        if: steps.alarmcache.outputs.cache-hit != 'true'
+        run: sudo env ROOTFS_BASE="$ROOTFS_BASE" ALARM_CHROOT_PACK=.chroot-cache/chroot.tar.zst bash scripts/host/20-alarm-chroot.sh
+      - uses: actions/upload-artifact@v7
+        with:
+          name: libcamera-sheng-pkg
+          path: pkgs/libcamera*.pkg.tar.*
+          retention-days: 3
+          if-no-files-found: error
+
+  build-sheng-devauth-online-fix:
+    name: Build sheng-devauth-online-fix
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          repository: ${{ inputs.source_repo }}
+      - name: Install Host Tools
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq curl git zstd xz-utils
+      - name: Restore ALARM Build Chroot
+        id: alarmcache
+        uses: actions/cache@v6
+        with:
+          path: .chroot-cache/chroot.tar.zst
+          key: chroot-v3-${{ inputs.rootfs_base }}-${{ runner.arch }}-${{ hashFiles('scripts/host/20-alarm-chroot.sh', 'scripts/common/distro-env.sh', 'scripts/host/alarm-lib.sh', 'scripts/host/holo-lib.sh') }}
+      - name: Prepare ALARM Chroot
+        env:
+          ALARM_CHROOT_TAR: .chroot-cache/chroot.tar.zst
+        run: |
+          chmod +x scripts/host/20-alarm-chroot.sh
+          sudo env ROOTFS_BASE="$ROOTFS_BASE" ALARM_CHROOT_TAR="$ALARM_CHROOT_TAR" bash scripts/host/20-alarm-chroot.sh
+      - name: Build (makepkg)
+        run: |
+          chmod +x scripts/host/21-build-pkg.sh
+          sudo env ROOTFS_BASE="$ROOTFS_BASE" bash scripts/host/21-build-pkg.sh sheng-devauth-online-fix
+      - name: Save ALARM Build Chroot
+        if: steps.alarmcache.outputs.cache-hit != 'true'
+        run: sudo env ROOTFS_BASE="$ROOTFS_BASE" ALARM_CHROOT_PACK=.chroot-cache/chroot.tar.zst bash scripts/host/20-alarm-chroot.sh
+      - uses: actions/upload-artifact@v7
+        with:
+          name: sheng-devauth-online-fix-pkg
+          path: pkgs/sheng-devauth-online-fix-*.pkg.tar.*
+          retention-days: 3
+          if-no-files-found: error
+
+  build-sheng-camera-bridge:
+    name: Build sheng-camera-bridge
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          repository: ${{ inputs.source_repo }}
+      - name: Install Host Tools
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq curl git zstd xz-utils
+      - name: Restore ALARM Build Chroot
+        id: alarmcache
+        uses: actions/cache@v6
+        with:
+          path: .chroot-cache/chroot.tar.zst
+          key: chroot-v3-${{ inputs.rootfs_base }}-${{ runner.arch }}-${{ hashFiles('scripts/host/20-alarm-chroot.sh', 'scripts/common/distro-env.sh', 'scripts/host/alarm-lib.sh', 'scripts/host/holo-lib.sh') }}
+      - name: Prepare ALARM Chroot
+        env:
+          ALARM_CHROOT_TAR: .chroot-cache/chroot.tar.zst
+        run: |
+          chmod +x scripts/host/20-alarm-chroot.sh
+          sudo env ROOTFS_BASE="$ROOTFS_BASE" ALARM_CHROOT_TAR="$ALARM_CHROOT_TAR" bash scripts/host/20-alarm-chroot.sh
+      - name: Build (makepkg)
+        run: |
+          chmod +x scripts/host/21-build-pkg.sh
+          sudo env ROOTFS_BASE="$ROOTFS_BASE" bash scripts/host/21-build-pkg.sh sheng-camera-bridge
+      - name: Save ALARM Build Chroot
+        if: steps.alarmcache.outputs.cache-hit != 'true'
+        run: sudo env ROOTFS_BASE="$ROOTFS_BASE" ALARM_CHROOT_PACK=.chroot-cache/chroot.tar.zst bash scripts/host/20-alarm-chroot.sh
+      - uses: actions/upload-artifact@v7
+        with:
+          name: sheng-camera-bridge-pkg
+          path: pkgs/sheng-camera-bridge-*.pkg.tar.*
+          retention-days: 3
+          if-no-files-found: error
+
+  build-sheng-wlan-mac:
+    name: Build sheng-wlan-mac
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          repository: ${{ inputs.source_repo }}
+      - name: Install Host Tools
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq curl git zstd xz-utils
+      - name: Restore ALARM Build Chroot
+        id: alarmcache
+        uses: actions/cache@v6
+        with:
+          path: .chroot-cache/chroot.tar.zst
+          key: chroot-v3-${{ inputs.rootfs_base }}-${{ runner.arch }}-${{ hashFiles('scripts/host/20-alarm-chroot.sh', 'scripts/common/distro-env.sh', 'scripts/host/alarm-lib.sh', 'scripts/host/holo-lib.sh') }}
+      - name: Prepare ALARM Chroot
+        env:
+          ALARM_CHROOT_TAR: .chroot-cache/chroot.tar.zst
+        run: |
+          chmod +x scripts/host/20-alarm-chroot.sh
+          sudo env ROOTFS_BASE="$ROOTFS_BASE" ALARM_CHROOT_TAR="$ALARM_CHROOT_TAR" bash scripts/host/20-alarm-chroot.sh
+      - name: Build (makepkg)
+        run: |
+          chmod +x scripts/host/21-build-pkg.sh
+          sudo env ROOTFS_BASE="$ROOTFS_BASE" bash scripts/host/21-build-pkg.sh sheng-wlan-mac
+      - name: Save ALARM Build Chroot
+        if: steps.alarmcache.outputs.cache-hit != 'true'
+        run: sudo env ROOTFS_BASE="$ROOTFS_BASE" ALARM_CHROOT_PACK=.chroot-cache/chroot.tar.zst bash scripts/host/20-alarm-chroot.sh
+      - uses: actions/upload-artifact@v7
+        with:
+          name: sheng-wlan-mac-pkg
+          path: pkgs/sheng-wlan-mac-*.pkg.tar.*
+          retention-days: 3
+          if-no-files-found: error

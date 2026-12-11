@@ -197,12 +197,28 @@ esac
 
 # ---------------------------------------------------------------------------
 # 6) fstab（PARTLABEL 定位根分区；x-systemd.growfs 首启自动扩容）
+#    persist 分区只读挂载（Android 出厂数据：WLAN MAC、devauth 键盘链种子源）。
+#    挂载点目录必须先于 fstab 存在；sheng-wlan.service 声明了
+#    RequiresMountsFor=/mnt/sheng-persist 保证 ath12k 在挂载后才 probe。
 # ---------------------------------------------------------------------------
-log "写入 fstab: PARTLABEL=$PARTITION_LABEL"
+log "写入 fstab: PARTLABEL=$PARTITION_LABEL + persist"
+install -d -m 755 /mnt/sheng-persist
 cat > /etc/fstab <<EOF
 # <file system>            <mount point>  <type>  <options>                          <dump> <pass>
 PARTLABEL=$PARTITION_LABEL /              ext4    defaults,x-systemd.growfs         0      1
+PARTLABEL=persist         /mnt/sheng-persist ext4 ro,noload,nosuid,nodev,noexec,nofail,x-systemd.device-timeout=10s 0 0
 EOF
+
+# ---------------------------------------------------------------------------
+# 6b) IgnorePkg：本地设备包（尤其打补丁的 libcamera）禁止仓库滚动升版顶掉补丁。
+#     等价于 Debian 侧的 apt-mark hold；与 debian-sheng 的 hold 清单语义一致。
+# ---------------------------------------------------------------------------
+if ! grep -q '^IgnorePkg' /etc/pacman.conf; then
+  sed -i 's/^\[options\]$/[options]\n# h4rm00n fork: 本地设备包（含打补丁的 libcamera）钉版本，防 ALARM 滚动顶掉\nIgnorePkg = linux-xiaomi-sheng firmware-xiaomi-sheng libcamera libcamera-ipa libcamera-tools gst-plugin-libcamera sheng-devauth sheng-devauth-online-fix sheng-camera-bridge sheng-wlan-mac/' /etc/pacman.conf
+  grep -q '^IgnorePkg' /etc/pacman.conf || warn "IgnorePkg 写入 /etc/pacman.conf 失败，请人工检查"
+else
+  log "IgnorePkg 已存在，跳过"
+fi
 
 # ---------------------------------------------------------------------------
 # 7) 清理

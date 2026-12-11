@@ -7,6 +7,24 @@
 `rootfs.img` 与 `boot.img`，产物可直接用 `fastboot` 刷入设备，设备功能包全部以 pacman 原生方式打包
 （`makepkg` 产出真正的 pacman 包）。
 
+## h4rm00n fork 的改动（相对上游 code002-2/archlinux-sheng）
+
+> 上游在 2026-09-19 已停用 holo-core 底包（`rootfs_base` 仅剩 `alarm`）；上游 README 仍描述
+> holo-core，属文档失修——以 workflow 为准。
+
+| # | 改动 | 说明 |
+|---|---|---|
+| 1 | 内核默认 `custom_build` | 指向自有 fork `h4rm00n/sm8550-mainline-sheng` 分支 `sheng-7.3.6`；仓库根 `sm8550.config` 同步为 7.3.4 版（kbuild syncconfig 吸收 7.3.6 新符号） |
+| 2 | v4l2loopback 随内核构建 | `scripts/stage-kernel.sh` 对同一棵源码树以外部模块编译 v0.15.4，vermagic 逐字校验后装入 `extra/` 并重跑 depmod（`sheng-camera-bridge` 的内核侧依赖） |
+| 3 | **libcamera 自建**（`packages/libcamera-sheng`） | 与 ALARM 同版本 0.7.2、同分包结构（libcamera/ipa/tools/gst-plugin），SONAME 一致直接替换；带两枚 sheng 补丁：① system dma-heap 优先（修主摄 50MP buffer CMA EBUSY）② simple pipeline 跳过 s5kjn1 8160x6120 Tetracell 误标模式（50MP 请求落 4072x3060 真 Bayer） |
+| 4 | **键盘认证在线密钥修复**（`packages/sheng-devauth-online-fix` v1.5） | OS3.0.306 OTA 重提取的 squash TA + 打补丁 xiaomi_devauth（cmd 0x2010/keymeta 0x40000002）+ persist 键盘链种子（root:root 700/600）；scriptlet 钉文件带快照还原；不直接拥有被覆盖路径（pacman 文件冲突是硬失败） |
+| 5 | **相机桥**（`packages/sheng-camera-bridge`） | libcamera→v4l2loopback（video19, exclusive_caps），供 QQ 等 V4L2-only 应用；默认不自启，`sheng-camera-bridge on/off` polkit 免密（wheel 组） |
+| 6 | **出厂 WLAN MAC 恢复**（`packages/sheng-wlan-mac`） | persist 分区只读挂载 + `wlan_mac.bin` 固件路径符号链接 + blacklist ath12k_wifi7 + 延迟加载 service（上游 debian-sheng 3d4890b 的语义，archlinux-sheng 缺失） |
+| 7 | IgnorePkg 兜底 | 镜像内 `/etc/pacman.conf` 写入 IgnorePkg（内核/固件/libcamera 四包/devauth 两包/桥/wlan），等价 apt-mark hold；ALARM 滚动升 libcamera 时不会被顶掉补丁 |
+
+刷写前务必确认活跃槽位与 Linux 现役 boot 所在槽（`fastboot getvar current-slot`），
+首次可 `fastboot boot boot.img` 零写入内存引导验证后再刷分区。
+
 ## 参数说明
 
 | 参数 | 默认值 | 说明 |

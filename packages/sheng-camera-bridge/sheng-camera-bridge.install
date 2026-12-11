@@ -1,0 +1,13 @@
+post_install() {
+  cat <<EOF
+sheng-camera-bridge 已安装（默认不自启）。
+  开桥:  sheng-camera-bridge on    （相机被独占、指示灯亮，QQ 可用）
+  关桥:  sheng-camera-bridge off   （释放相机给 libcamera 应用）
+前提: v4l2loopback 模块随 linux-xiaomi-sheng 内核包发布（custom_build 构建）；
+      若 modinfo v4l2loopback 报不存在，说明当前内核不含该模块。
+EOF
+}
+
+pre_remove() {
+  systemctl stop sheng-camera-bridge.service >/dev/null 2>&1 || true
+}

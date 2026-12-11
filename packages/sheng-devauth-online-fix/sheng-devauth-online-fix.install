@@ -1,0 +1,108 @@
+# sheng-devauth-online-fix 的 pacman scriptlet：逐字移植 v1.5 deb 的 postinst/postrm
+# （仅去掉 apt-mark hold——Arch 侧由镜像 /etc/pacman.conf 的 IgnorePkg 承担）
+pre_install() {
+  # 升级场景：先确保被覆盖目标存在（依赖顺序由 pacman 保证，这里只是防御）
+  return 0
+}
+
+post_install() {
+  local FIXDIR=/usr/lib/sheng-devauth-online-fix
+  local TA=/usr/lib/firmware/qcom/sm8550/sheng/devauth.mbn
+  local BIN=/usr/bin/xiaomi_devauth
+  local KBDIR=/mnt/vendor/persist/data/devauth
+  local SRC=/mnt/sheng-persist/data/devauth
+  local TA_MD5=4af4c5d3b505b3cc928a717134f40d35
+  local TA_MD5_PREV=94b8bc627f773be0607153fd68cbb91b
+  local BIN_MD5=3955e4690acc9db005ec230a0d759949
+  md5() { md5sum "$1" 2>/dev/null | cut -d' ' -f1; }
+  echo "post_install: sheng-devauth-online-fix（v1.5，TA=OS3.0.306 squash）"
+
+  # 1) TA：快照 stock（绝不快照我们自己钉的版本），然后钉最新
+  local cur
+  cur=$(md5 "$TA")
+  if [ "$cur" != "$TA_MD5" ]; then
+    if [ "$cur" != "$TA_MD5_PREV" ]; then
+      if [ ! -f "$TA.bak-stock" ] || [ "$(md5 "$TA.bak-stock")" != "$cur" ]; then
+        cp -a "$TA" "$TA.bak-stock.new" && mv -f "$TA.bak-stock.new" "$TA.bak-stock"
+        echo "post_install: snapshotted stock TA -> $TA.bak-stock"
+      fi
+    fi
+    cp -f "$FIXDIR/devauth-hyperos3-squashed.mbn" "$TA"
+    chmod 644 "$TA"
+    echo "post_install: TA pinned (HyperOS3 OS3.0.306.0 squash, md5 $TA_MD5)"
+  else
+    echo "post_install: TA already the online-fix version, skip"
+  fi
+
+  # 2) 二进制：快照 stock，再覆盖为打过补丁的（0x2010 / keymeta 40000002）
+  if [ "$(md5 "$BIN")" != "$BIN_MD5" ]; then
+    if [ ! -f "$BIN.bak-offline" ] || [ "$(md5 "$BIN.bak-offline")" != "$(md5 "$BIN")" ]; then
+      cp -a "$BIN" "$BIN.bak-offline.new" && mv -f "$BIN.bak-offline.new" "$BIN.bak-offline"
+      echo "post_install: snapshotted stock binary -> $BIN.bak-offline"
+    fi
+    cp -f "$FIXDIR/xiaomi_devauth.online" "$BIN"
+    chmod 755 "$BIN"
+    echo "post_install: xiaomi_devauth patched (online key 0x2010/40000002, md5 $BIN_MD5)"
+  else
+    echo "post_install: xiaomi_devauth already patched, skip"
+  fi
+
+  # 3) 键盘链种子：仅在缺失时；最新来源是共享 persist 分区（sdf7）。
+  #    qteesupplicant 的 CapabilityBoundingSet 只有 CAP_SYS_RAWIO（无 CAP_DAC_OVERRIDE），
+  #    cp -a 会保留 Android uid 1000(system) → 在 Linux 上是普通用户 → EACCES → 0xaa00000c。
+  #    种子后统一归一化 root:root 700/600。
+  kb_has() { [ -n "$(ls "$1" 2>/dev/null)" ]; }  # 文件名是 hex 编码串，勿按解码名匹配
+  if kb_has "$KBDIR"; then
+    echo "post_install: keychain already present at $KBDIR"
+  else
+    mkdir -p "$KBDIR"
+    local seeded=""
+    if kb_has "$SRC"; then
+      cp -a "$SRC/." "$KBDIR/" && seeded="$SRC (already mounted)" || true
+    elif [ -e /dev/disk/by-partlabel/persist ]; then
+      mkdir -p /mnt/sheng-persist
+      if mountpoint -q /mnt/sheng-persist && kb_has "$SRC"; then
+        cp -a "$SRC/." "$KBDIR/" && seeded="$SRC (already mounted)" || true
+      elif mount -o ro /dev/disk/by-partlabel/persist /mnt/sheng-persist 2>/dev/null; then
+        cp -a "$SRC/." "$KBDIR/" && seeded="$SRC (temp-ro-mounted)" || true
+        umount /mnt/sheng-persist 2>/dev/null || true
+      fi
+    fi
+    if kb_has "$KBDIR"; then
+      echo "post_install: keychain seeded from $seeded"
+    else
+      echo "WARNING: keychain missing and persist partition unreachable."
+      echo "  Boot Android once, authenticate the keyboard there, then on Linux:"
+      echo "  mount -o ro /dev/disk/by-partlabel/persist /mnt/sheng-persist"
+      echo "  cp -a /mnt/sheng-persist/data/devauth/. $KBDIR/"
+    fi
+  fi
+
+  # 3b) 归一化属主/权限（幂等；顺带修正 cp -a 种子进来的目录）
+  if [ -d "$KBDIR" ]; then
+    chown -R root:root "$KBDIR" 2>/dev/null || true
+    chmod 700 "$KBDIR" 2>/dev/null || true
+    chmod 600 "$KBDIR"/* 2>/dev/null || true
+    echo "post_install: keychain perms normalized (root:root 700/600)"
+  fi
+
+  # 4) 服务状态：unmask + enable + 尽力重启（镜像 chroot 里 systemd 未运行，跳过重启）
+  systemctl unmask sheng-devauth >/dev/null 2>&1 || true
+  systemctl enable sheng-devauth >/dev/null 2>&1 || true
+  if [ -d /run/systemd/system ]; then
+    systemctl daemon-reload >/dev/null 2>&1 || true
+    systemctl try-restart sheng-devauth >/dev/null 2>&1 \
+      || echo "post_install: sheng-devauth.service not restartable now (unit missing? reinstall sheng-devauth first)"
+  fi
+
+  echo "post_install: done. Verify: journalctl -u sheng-devauth --since -5min | grep 'devauth command error' (expect empty after keyboard challenge)"
+}
+
+pre_remove() {
+  local TA=/usr/lib/firmware/qcom/sm8550/sheng/devauth.mbn
+  local BIN=/usr/bin/xiaomi_devauth
+  [ -f "$BIN.bak-offline" ] && cp -f "$BIN.bak-offline" "$BIN" && chmod 755 "$BIN" && echo "pre_remove: stock xiaomi_devauth restored"
+  [ -f "$TA.bak-stock" ] && cp -f "$TA.bak-stock" "$TA" && chmod 644 "$TA" && echo "pre_remove: stock devauth.mbn restored"
+  echo "pre_remove: online-key fix removed; OTA'd keyboard MCU will reject the offline token again (input suppressed after ~9 challenge rounds)."
+  echo "pre_remove: keychain kept at /mnt/vendor/persist/data/devauth/; to re-apply just reinstall this package."
+}

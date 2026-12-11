@@ -87,6 +87,12 @@ prepare() {
   # 与 ALARM 一致：给 gen-version.sh 一个确定的版本号（git tag 构建本可自证，双保险）
   printf "%s\n" "$pkgver" > .tarball-version
 
+  # 摘掉 git 树：libcamera 对 git 构建自动追加 -Werror，而 ALARM chroot 的
+  # gcc 16 对 libcamera 0.7.2（log.cpp 的 std::mutex 用法）有越界误报，
+  # 直接编不过。转 tarball 模式（版本号由上面的 .tarball-version 提供）+
+  # build() 里再兜一层 -Wno-error
+  rm -rf .git
+
   # 补丁 0：ALARM 同款 python3.14 宏重定义修复（构建 chroot 是 python 3.14.10）
   patch -Np1 < "$startdir/libcamera-fix-python3.14-macro-redefinition.patch"
 
@@ -161,6 +167,8 @@ build() {
     -D android=disabled
     -D rpi-awb-nn=disabled
     -D v4l2=enabled
+    # 兜底：gcc 16 新误报（log.cpp std::mutex 数组越界）不应阻断构建
+    -D cxx_args=-Wno-error
   )
   meson setup libcamera-build "${meson_options[@]}"
   meson compile -C libcamera-build

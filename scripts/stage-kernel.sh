@@ -22,6 +22,15 @@ JOBS="${JOBS:-$(nproc)}"
 [[ -d "$SRC" ]] || { echo "[stage-kernel] 找不到源码目录: $SRC" >&2; exit 1; }
 [[ -f "$CFG" ]] || { echo "[stage-kernel] 找不到 config: $CFG" >&2; exit 1; }
 
+# 全部转绝对路径——make -C "$SRC" 会把 make 的 CWD 切进内核树，INSTALL_MOD_PATH、
+# M= 等相对路径会相对内核树解析（实测 stage/usr 落到 linux-src/packages/... 下，
+# pkgver() 找不到模块目录直接失败；install/cat 系列用 bash CWD 反而写对了位置，
+# 于是出现 stage/boot 在正确位置、stage/usr 在错误位置的诡异分裂）
+SRC="$(readlink -f "$SRC")"
+CFG="$(readlink -f "$CFG")"
+install -d "$STAGE"
+STAGE="$(readlink -f "$STAGE")"
+
 # ccache（存在则启用）
 if command -v ccache >/dev/null 2>&1; then
   export CCACHE_DIR="${CCACHE_DIR:-$HOME/.ccache}"

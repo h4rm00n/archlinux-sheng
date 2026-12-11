@@ -170,6 +170,9 @@ jobs:
     name: Build Device Packages (pacman)
     uses: ./.github/workflows/_packages.yml
     with:
+      # 检出调用方仓库的 scripts/packages（_packages.yml 默认检出上游
+      # code002-2/archlinux-sheng——fork 的自定义包会"找不到 PKGBUILD"）
+      source_repo: ${{ github.repository }}
       kernel_source: ${{ inputs.kernel_source }}
       kernel_repo: ${{ inputs.kernel_repo }}
       kernel_branch: ${{ inputs.kernel_branch }}

@@ -900,7 +900,7 @@ jobs:
       - uses: actions/upload-artifact@v7
         with:
           name: libcamera-sheng-pkg
-          path: pkgs/libcamera*.pkg.tar.*
+          path: pkgs/*libcamera*.pkg.tar.*
           retention-days: 3
           if-no-files-found: error
 
@@ -929,9 +929,12 @@ jobs:
           chmod +x scripts/host/20-alarm-chroot.sh
           sudo env ROOTFS_BASE="$ROOTFS_BASE" ALARM_CHROOT_TAR="$ALARM_CHROOT_TAR" bash scripts/host/20-alarm-chroot.sh
       - name: Build (makepkg)
+        # -df：纯 payload 包，depends 里的 sheng-devauth/firmware-xiaomi-sheng 是
+        # 本地包、仓库里没有，-s 解析必然失败；依赖元数据保留在包内，
+        # 由 30-device-packages 的单条 pacman -U 批量事务解析并保证安装顺序
         run: |
           chmod +x scripts/host/21-build-pkg.sh
-          sudo env ROOTFS_BASE="$ROOTFS_BASE" bash scripts/host/21-build-pkg.sh sheng-devauth-online-fix
+          sudo env ROOTFS_BASE="$ROOTFS_BASE" MAKEPKG_FLAGS="-df" bash scripts/host/21-build-pkg.sh sheng-devauth-online-fix
       - name: Save ALARM Build Chroot
         if: steps.alarmcache.outputs.cache-hit != 'true'
         run: sudo env ROOTFS_BASE="$ROOTFS_BASE" ALARM_CHROOT_PACK=.chroot-cache/chroot.tar.zst bash scripts/host/20-alarm-chroot.sh
@@ -1005,9 +1008,10 @@ jobs:
           chmod +x scripts/host/20-alarm-chroot.sh
           sudo env ROOTFS_BASE="$ROOTFS_BASE" ALARM_CHROOT_TAR="$ALARM_CHROOT_TAR" bash scripts/host/20-alarm-chroot.sh
       - name: Build (makepkg)
+        # -df：depends 的 firmware-xiaomi-sheng 是本地包、仓库里没有（同 online-fix）
         run: |
           chmod +x scripts/host/21-build-pkg.sh
-          sudo env ROOTFS_BASE="$ROOTFS_BASE" bash scripts/host/21-build-pkg.sh sheng-wlan-mac
+          sudo env ROOTFS_BASE="$ROOTFS_BASE" MAKEPKG_FLAGS="-df" bash scripts/host/21-build-pkg.sh sheng-wlan-mac
       - name: Save ALARM Build Chroot
         if: steps.alarmcache.outputs.cache-hit != 'true'
         run: sudo env ROOTFS_BASE="$ROOTFS_BASE" ALARM_CHROOT_PACK=.chroot-cache/chroot.tar.zst bash scripts/host/20-alarm-chroot.sh

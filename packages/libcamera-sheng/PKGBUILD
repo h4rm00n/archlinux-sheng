@@ -146,7 +146,7 @@ build() {
     --prefix=/usr
     --buildtype=plain
     -D documentation=disabled
-    -D test=false
+    -D tests=disabled
     -D qcam=disabled
     -D tracing=disabled
     -D android=disabled

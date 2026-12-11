@@ -200,6 +200,13 @@ package_libcamera() {
 
   (
     cd "$pkgdir"
+    echo "DIAG(sub): cwd=$(pwd) pkgdir=$pkgdir" >&2
+    echo "DIAG(sub): usr/lib/libcamera 内容（meson install 后）:" >&2
+    ls -la usr/lib/libcamera/ >&2 || echo "DIAG(sub): usr/lib/libcamera 不存在" >&2
+    echo "DIAG(sub): usr/bin:" >&2
+    ls usr/bin/ >&2 || true
+    echo "DIAG(sub): usr/lib:" >&2
+    ls usr/lib/ >&2 || true
     # IPA 模块整体移交 libcamera-ipa（usr/lib/libcamera/ = IPA .so + proxy）
     _pick $pkgbase-ipa usr/lib/libcamera/
     # 工具：qcam/tests 关闭后只有 cam（libcamera-bug-report 存在才收）
@@ -210,6 +217,13 @@ package_libcamera() {
     _pick gst-plugin-$pkgbase usr/lib/gstreamer-*
     # docs/python 绑定未构建，无可挑选
   )
+  # 诊断（临时）：_pick 移交结果
+  echo "DIAG(a): ipa staging:" >&2
+  find "$srcdir/libcamera-ipa" -maxdepth 4 >&2 || true
+  echo "DIAG(a): tools staging:" >&2
+  find "$srcdir/libcamera-tools" -maxdepth 3 >&2 || true
+  echo "DIAG(a): gst staging:" >&2
+  find "$srcdir/gst-plugin-libcamera" -maxdepth 4 >&2 || true
 }
 
 package_libcamera-ipa() {
@@ -232,8 +246,13 @@ package_libcamera-ipa() {
 
   # 软 IPA（ipa_soft_simple）承载 simple pipeline 的 3A/去马赛克算法，必须签名。
   # 注意：package_foo 运行时 $pkgdir 是空暂存目录，_pick 挑出来的文件在
-  # $srcdir/$pkgname/ 下（ALARM 原文 $pkgname/usr/... 依赖 cwd=$srcdir 的约定，
+  # $srcdir/$pkgname/ 下（ALARM 原文 $pkgname/usr/... 依赖 cwd=$srcdir 约定，
   # 这里全部显式 $srcdir 绝对路径，避免被 build() 的 cd 污染）
+  echo "DIAG(ipa): cwd=$(pwd) srcdir=$srcdir pkgname=$pkgname pkgdir=$pkgdir" >&2
+  echo "DIAG(ipa): srcdir 顶层:" >&2
+  ls "$srcdir" >&2 || true
+  echo "DIAG(ipa): \$srcdir/\$pkgname 树:" >&2
+  find "$srcdir/$pkgname" -maxdepth 5 >&2 || true
   local _ipa_dir="$srcdir/$pkgname/usr/lib/libcamera"
   strip "$_ipa_dir"/*.so 2>/dev/null || true
   [[ -e "$_ipa_dir/proxy" ]] && strip "$_ipa_dir/proxy"

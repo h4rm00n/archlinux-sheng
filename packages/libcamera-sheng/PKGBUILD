@@ -200,13 +200,6 @@ package_libcamera() {
 
   (
     cd "$pkgdir"
-    echo "DIAG(sub): cwd=$(pwd) pkgdir=$pkgdir" >&2
-    echo "DIAG(sub): usr/lib/libcamera 内容（meson install 后）:" >&2
-    ls -la usr/lib/libcamera/ >&2 || echo "DIAG(sub): usr/lib/libcamera 不存在" >&2
-    echo "DIAG(sub): usr/bin:" >&2
-    ls usr/bin/ >&2 || true
-    echo "DIAG(sub): usr/lib:" >&2
-    ls usr/lib/ >&2 || true
     # IPA 模块整体移交 libcamera-ipa（usr/lib/libcamera/ = IPA .so + proxy）
     _pick $pkgbase-ipa usr/lib/libcamera/
     # 工具：qcam/tests 关闭后只有 cam（libcamera-bug-report 存在才收）
@@ -217,13 +210,6 @@ package_libcamera() {
     _pick gst-plugin-$pkgbase usr/lib/gstreamer-*
     # docs/python 绑定未构建，无可挑选
   )
-  # 诊断（临时）：_pick 移交结果
-  echo "DIAG(a): ipa staging:" >&2
-  find "$srcdir/libcamera-ipa" -maxdepth 4 >&2 || true
-  echo "DIAG(a): tools staging:" >&2
-  find "$srcdir/libcamera-tools" -maxdepth 3 >&2 || true
-  echo "DIAG(a): gst staging:" >&2
-  find "$srcdir/gst-plugin-libcamera" -maxdepth 4 >&2 || true
 }
 
 package_libcamera-ipa() {
@@ -241,32 +227,18 @@ package_libcamera-ipa() {
     libgcc
     libstdc++
   )
-  # stripping requires re-signing of IPA libs, so we do it manually
+  # IPA 模块的签名由 meson install 的自定义脚本（ipa-sign-install.sh）用构建期
+  # 密钥完成——本函数只需原样搬运，绝不能再 strip（会打断签名）。模块实际位于
+  # usr/lib/libcamera/ipa/ 子目录（诊断确认），这里做非空硬校验后整树搬入。
   options=(!strip)
 
-  # 软 IPA（ipa_soft_simple）承载 simple pipeline 的 3A/去马赛克算法，必须签名。
-  # 注意：package_foo 运行时 $pkgdir 是空暂存目录，_pick 挑出来的文件在
-  # $srcdir/$pkgname/ 下（ALARM 原文 $pkgname/usr/... 依赖 cwd=$srcdir 约定，
-  # 这里全部显式 $srcdir 绝对路径，避免被 build() 的 cd 污染）
-  echo "DIAG(ipa): cwd=$(pwd) srcdir=$srcdir pkgname=$pkgname pkgdir=$pkgdir" >&2
-  echo "DIAG(ipa): srcdir 顶层:" >&2
-  ls "$srcdir" >&2 || true
-  echo "DIAG(ipa): \$srcdir/\$pkgname 树:" >&2
-  find "$srcdir/$pkgname" -maxdepth 5 >&2 || true
   local _ipa_dir="$srcdir/$pkgname/usr/lib/libcamera"
-  strip "$_ipa_dir"/*.so 2>/dev/null || true
-  [[ -e "$_ipa_dir/proxy" ]] && strip "$_ipa_dir/proxy"
-  local _key
-  _key="$(find "$srcdir/libcamera/libcamera-build" -type f -iname '*ipa-priv-key.pem' | head -n1)"
-  [[ -n "$_key" ]] || { error "找不到 IPA 签名私钥（ipa-priv-key.pem）"; exit 1; }
   shopt -s nullglob
-  local _signed=0
-  for _lib in "$_ipa_dir"/*.so; do
-    "$srcdir/$pkgbase/src/ipa/ipa-sign.sh" "$_key" "$_lib" "$_lib.sign"
-    _signed=$((_signed + 1))
-  done
+  local _mods=("$_ipa_dir"/ipa/*.so)
   shopt -u nullglob
-  [[ "$_signed" -gt 0 ]] || { error "IPA 模块目录为空（$_ipa_dir）：_pick 阶段未移交？"; exit 1; }
+  [[ "${#_mods[@]}" -gt 0 ]] || { error "IPA 模块缺失（$_ipa_dir/ipa/ 为空）：构建配置漂移？"; exit 1; }
+  echo "IPA 模块（已由 meson install 签名）: ${#_mods[@]} 个" >&2
+
   mv -v "$srcdir/$pkgname"/* "$pkgdir"
   install -vDm 644 "$srcdir/$pkgbase/LICENSES/BSD-2-Clause.txt" -t "$pkgdir/usr/share/licenses/$pkgname/"
 }

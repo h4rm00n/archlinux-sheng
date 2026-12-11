@@ -261,7 +261,7 @@ package_libcamera-tools() {
   )
 
   mv -v "$srcdir/$pkgname"/* "$pkgdir"
-  install -vDm 644 "$srcdir/$pkgbase/LICENSES/{BSD-2-Clause,CC0-1.0}.txt" -t "$pkgdir/usr/share/licenses/$pkgname/"
+  install -vDm 644 "$srcdir/$pkgbase"/LICENSES/{BSD-2-Clause,CC0-1.0}.txt -t "$pkgdir/usr/share/licenses/$pkgname/"
 }
 
 package_gst-plugin-libcamera() {
@@ -282,5 +282,5 @@ package_gst-plugin-libcamera() {
   )
 
   mv -v "$srcdir/$pkgname"/* "$pkgdir"
-  install -vDm 644 "$srcdir/$pkgbase/LICENSES/{BSD-2-Clause,CC0-1.0}.txt" -t "$pkgdir/usr/share/licenses/$pkgname/"
+  install -vDm 644 "$srcdir/$pkgbase"/LICENSES/{BSD-2-Clause,CC0-1.0}.txt -t "$pkgdir/usr/share/licenses/$pkgname/"
 }

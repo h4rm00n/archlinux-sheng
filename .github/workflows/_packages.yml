@@ -74,6 +74,47 @@ on:
         required: false
         type: string
         default: ''
+  # h4rm00n fork：允许手动单独触发（只跑包构建，不跑 rootfs 组装——
+  # 改包后想快速验证/取包时用，全部作业默认值即可，source_repo 留空走 fork 自己）
+  workflow_dispatch:
+    inputs:
+      kernel_source:
+        description: 'prebuilt 或 custom_build'
+        required: false
+        type: string
+        default: 'prebuilt'
+      kernel_repo:
+        required: false
+        type: string
+        default: 'https://github.com/ianchb/sm8550-mainline'
+      kernel_branch:
+        required: false
+        type: string
+        default: 'sheng-7.2.6'
+      kernel_config:
+        required: false
+        type: string
+        default: 'sm8550.config'
+      firmware_repo:
+        required: false
+        type: string
+        default: 'https://github.com/ianchb/sheng-firmware'
+      firmware_branch:
+        required: false
+        type: string
+        default: 'master'
+      source_repo:
+        required: false
+        type: string
+        default: 'h4rm00n/archlinux-sheng'
+      rootfs_base:
+        required: false
+        type: string
+        default: 'alarm'
+      kernel_release:
+        required: false
+        type: string
+        default: ''
     outputs:
       kernel_version:
         description: 'custom_build 时的内核版本'
@@ -860,8 +901,9 @@ jobs:
   #                               simple pipeline 跳过 s5kjn1 Tetracell 模式），
   #                               同版本同分包结构替换 ALARM extra（SONAME 一致，
   #                               pipewire 反向依赖无感）；编译 ~15-25 分钟
-  #   * sheng-devauth-online-fix —— 键盘认证在线密钥修复 v1.5（TA/二进制 payload，
-  #                               scriptlet 钉文件+种子 keychain；纯打包，秒级）
+  #   * sheng-devauth-online-fix —— 键盘认证在线密钥修复 v2.0（OS3.0.306 TA + cardapp
+  #                               TA payload + ianchb 源码+补丁现场构建在线版
+  #                               xiaomi_devauth + 联网开通脚本；scriptlet 钉文件+种子）
   #   * sheng-camera-bridge    —— libcamera→v4l2loopback 桥（纯打包；内核模块由
   #                               stage-kernel.sh 随 custom 内核构建）
   #   * sheng-wlan-mac         —— 出厂 WLAN MAC 恢复三件套（纯打包）

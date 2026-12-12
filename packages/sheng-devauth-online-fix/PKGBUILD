@@ -1,34 +1,56 @@
 # Maintainer: h4rm00n
-# 来源：h4rm00n 的 sheng-devauth-online-fix 1.5（Debian 一键包，2026-12-07 在 sheng 实测
-#       键盘认证链完整恢复的那份）逐字平移。
-# 作用：HyperOS OTA 升级键盘 MCU 固件后需要在线派生密钥（devauth cmd 0x2010 / keymeta
-#       0x40000002）。本包三件事：
-#   1) 用 OS3.0.306 OTA 重提取的 squash 版 TA 覆盖固件包的 devauth.mbn（md5 钉死，
-#      覆盖前快照 stock 供卸载还原）
-#   2) 用打补丁的 xiaomi_devauth（支持 cmd 0x2010）覆盖 sheng-devauth 包的二进制
-#   3) 若 /mnt/vendor/persist/data/devauth 键盘链缺失，从共享 persist 分区（partlabel
-#      persist，Debian 侧挂 /mnt/sheng-persist）种子；qteesupplicant 无 CAP_DAC_OVERRIDE，
-#      种子后必须归一化 root:root 700/600（键内文件名是 hex 串，勿按解码名匹配）
-# Arch 差异：Debian 的 apt-mark hold → 镜像侧由 40-system-config.sh 写 IgnorePkg 兜底；
-#   pacman 文件冲突是硬失败，因此本包**不直接拥有**被覆盖路径（/usr/bin/xiaomi_devauth、
-#   .../devauth.mbn），全部经 scriptlet 拷贝——与 deb 的 postinst 设计同构。
-# 依赖声明保证 pacman 事务内安装顺序：sheng-devauth 与固件先落位，post_install 才能钉住。
+# v2.0（2026-12-12）：在线开通能力落地（协议逆向定案见 sheng-port/devauth-online-protocol.md）
+# 相比 v1.5（纯二进制钉版）的升级：
+#   1) xiaomi_devauth 不再搬运预编译件——从 ianchb/sheng_devauth 源码 + 本仓库补丁
+#      （0001-online-provision-primitives.patch）现场构建：新增 fid/prepare/load 三个
+#      子命令（devauth 0x200d/0x2009 + cardapp 0x102），daemon 模式行为不变
+#      （0x2010 在线路径 + keymeta 40000002 由补丁一并写入源码，替代旧二进制 patch 的
+#      两处 2 字节改动——补丁里 daemon 常量即 0x2010/40000002）
+#   2) 新增 cardapp-hyperos3.mbn（从 OS3.0.306 firmware_mnt 提取按段表合并，90,200B）
+#      钉进固件目录——0x200d/0x2009 开通链路必须 cardapp TA 在 TEE 里可加载
+#   3) 新增 sheng-devauth-online-provision 脚本（curl+python3 编排三步流：
+#      prepare → POST authenticator.pt.xiaomi.com → load），键盘 keyChain 过期/轮换后
+#      可在 Linux 侧自助重新开通，不再需要回 Android 搬运
+#   4) tmpfiles 建 /run/sheng-devauth（daemon 每次挑战写 last_uid 供脚本取用）
+# 注意：binary 不再 md5 钉版（源码构建每次 BuildID 都变），.install 改用
+#   "strings 特征检测"（grep -aq prepare）判断是否已是在线版。
 pkgname=sheng-devauth-online-fix
-pkgver=1.5
+pkgver=2.0
 pkgrel=1
-pkgdesc="Keyboard auth online-key fix for Xiaomi Pad 6S Pro (sheng): HyperOS3 OS3.0.306 TA + patched xiaomi_devauth (cmd 0x2010)"
+pkgdesc="Keyboard auth online provisioning for Xiaomi Pad 6S Pro (sheng): OS3.0.306 TA + cardapp TA + source-built online xiaomi_devauth + provision script"
 arch=('aarch64')
-url="https://github.com/h4rm00n/debian-sheng"
+url="https://github.com/h4rm00n/archlinux-sheng"
 license=('custom')
-depends=('sheng-devauth' 'firmware-xiaomi-sheng')
+depends=('sheng-devauth' 'firmware-xiaomi-sheng' 'xiaomi-sheng-fingerprint' 'curl' 'python')
+makedepends=('git' 'base-devel')
 options=('!strip' '!debug' '!lto')
 install=sheng-devauth-online-fix.install
+source=("devauthsrc::${DEVAUTH_SRC_REPO:-git+https://github.com/ianchb/sheng_devauth}"
+        "0001-online-provision-primitives.patch")
+sha256sums=('SKIP' 'SKIP')
+
+build() {
+  cd "$srcdir/devauthsrc"
+  patch -Np1 < "$startdir/0001-online-provision-primitives.patch"
+  make
+  [[ -f xiaomi_devauth ]] || { error "make 未产出 xiaomi_devauth"; exit 1; }
+  # 在线版特征自检（补丁丢失 = usage 里没有 prepare 子命令）
+  grep -aq "prepare" xiaomi_devauth || { error "补丁未生效：二进制缺在线开通特征"; exit 1; }
+  chmod 0755 xiaomi_devauth
+}
 
 package() {
   install -Dm644 "$startdir/payload/usr/lib/sheng-devauth-online-fix/devauth-hyperos3-squashed.mbn" \
                  "$pkgdir/usr/lib/sheng-devauth-online-fix/devauth-hyperos3-squashed.mbn"
   install -Dm644 "$startdir/payload/usr/lib/sheng-devauth-online-fix/devauth-community.mbn" \
                  "$pkgdir/usr/lib/sheng-devauth-online-fix/devauth-community.mbn"
-  install -Dm755 "$startdir/payload/usr/lib/sheng-devauth-online-fix/xiaomi_devauth.online" \
+  install -Dm644 "$startdir/payload/usr/lib/sheng-devauth-online-fix/cardapp-hyperos3.mbn" \
+                 "$pkgdir/usr/lib/sheng-devauth-online-fix/cardapp-hyperos3.mbn"
+  # 源码构建的在线版二进制（scriptlet 拷到 /usr/bin/xiaomi_devauth，避免文件冲突）
+  install -Dm755 "$srcdir/devauthsrc/xiaomi_devauth" \
                  "$pkgdir/usr/lib/sheng-devauth-online-fix/xiaomi_devauth.online"
+  install -Dm755 "$startdir/payload/usr/bin/sheng-devauth-online-provision" \
+                 "$pkgdir/usr/bin/sheng-devauth-online-provision"
+  install -Dm644 "$startdir/payload/usr/lib/tmpfiles.d/sheng-devauth-online-fix.conf" \
+                 "$pkgdir/usr/lib/tmpfiles.d/sheng-devauth-online-fix.conf"
 }

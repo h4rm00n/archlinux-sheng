@@ -1,21 +1,21 @@
-# sheng-devauth-online-fix 的 pacman scriptlet：逐字移植 v1.5 deb 的 postinst/postrm
-# （仅去掉 apt-mark hold——Arch 侧由镜像 /etc/pacman.conf 的 IgnorePkg 承担）
+# sheng-devauth-online-fix v2.0 scriptlet（2026-12-12）
+# 相比 v1.5：binary 改源码构建（md5 每次都变 → 特征检测代替 md5 钉版）、
+# 新增 cardapp.mbn 钉版（0x200d/0x2009 开通链路依赖）、新增 tmpfiles（/run/sheng-devauth）
 pre_install() {
-  # 升级场景：先确保被覆盖目标存在（依赖顺序由 pacman 保证，这里只是防御）
   return 0
 }
 
 post_install() {
   local FIXDIR=/usr/lib/sheng-devauth-online-fix
   local TA=/usr/lib/firmware/qcom/sm8550/sheng/devauth.mbn
+  local CARDAPP=/usr/lib/firmware/qcom/sm8550/sheng/cardapp.mbn
   local BIN=/usr/bin/xiaomi_devauth
   local KBDIR=/mnt/vendor/persist/data/devauth
   local SRC=/mnt/sheng-persist/data/devauth
   local TA_MD5=4af4c5d3b505b3cc928a717134f40d35
   local TA_MD5_PREV=94b8bc627f773be0607153fd68cbb91b
-  local BIN_MD5=3955e4690acc9db005ec230a0d759949
   md5() { md5sum "$1" 2>/dev/null | cut -d' ' -f1; }
-  echo "post_install: sheng-devauth-online-fix（v1.5，TA=OS3.0.306 squash）"
+  echo "post_install: sheng-devauth-online-fix（v2.0，TA=OS3.0.306 squash + cardapp + 在线开通）"
 
   # 1) TA：快照 stock（绝不快照我们自己钉的版本），然后钉最新
   local cur
@@ -34,18 +34,46 @@ post_install() {
     echo "post_install: TA already the online-fix version, skip"
   fi
 
-  # 2) 二进制：快照 stock，再覆盖为打过补丁的（0x2010 / keymeta 40000002）
-  if [ "$(md5 "$BIN")" != "$BIN_MD5" ]; then
+  # 1b) cardapp TA：开通链路（0x200d/0x2009/0x102）必需。固件仓库当前不含它
+  #     （gh api 核实 qcom/sm8550/sheng/ 无 cardapp.mbn）→ 无文件冲突；将来固件包若
+  #     自带则快照后覆盖。
+  if [ -f "$CARDAPP" ]; then
+    if [ "$(md5 "$CARDAPP")" != "$(md5 "$FIXDIR/cardapp-hyperos3.mbn")" ]; then
+      cp -a "$CARDAPP" "$CARDAPP.bak-stock.new" && mv -f "$CARDAPP.bak-stock.new" "$CARDAPP.bak-stock"
+      cp -f "$FIXDIR/cardapp-hyperos3.mbn" "$CARDAPP" && chmod 644 "$CARDAPP"
+      echo "post_install: cardapp.mbn overwritten (stock snapshotted)"
+    else
+      echo "post_install: cardapp.mbn already ours, skip"
+    fi
+  else
+    cp -f "$FIXDIR/cardapp-hyperos3.mbn" "$CARDAPP" && chmod 644 "$CARDAPP"
+    echo "post_install: cardapp.mbn installed (OS3.0.306 merged PIL, 90200B)"
+  fi
+
+  # 2) 二进制：在线版特征 = usage 含 prepare 子命令（源码构建 BuildID 每次都变，
+  #    不能再 md5 钉版；stock 离线版不含该字符串，且对它做特征 grep 完全无副作用）
+  if [ ! -f "$BIN" ]; then
+    echo "WARNING: $BIN missing (sheng-devauth not installed?)"
+  elif grep -aq "prepare" "$BIN"; then
+    if [ "$(md5 "$BIN")" != "$(md5 "$FIXDIR/xiaomi_devauth.online")" ]; then
+      cp -f "$FIXDIR/xiaomi_devauth.online" "$BIN" && chmod 755 "$BIN"
+      echo "post_install: xiaomi_devauth refreshed (source-built online build)"
+    else
+      echo "post_install: xiaomi_devauth already this build, skip"
+    fi
+  else
     if [ ! -f "$BIN.bak-offline" ] || [ "$(md5 "$BIN.bak-offline")" != "$(md5 "$BIN")" ]; then
       cp -a "$BIN" "$BIN.bak-offline.new" && mv -f "$BIN.bak-offline.new" "$BIN.bak-offline"
       echo "post_install: snapshotted stock binary -> $BIN.bak-offline"
     fi
-    cp -f "$FIXDIR/xiaomi_devauth.online" "$BIN"
-    chmod 755 "$BIN"
-    echo "post_install: xiaomi_devauth patched (online key 0x2010/40000002, md5 $BIN_MD5)"
-  else
-    echo "post_install: xiaomi_devauth already patched, skip"
+    cp -f "$FIXDIR/xiaomi_devauth.online" "$BIN" && chmod 755 "$BIN"
+    echo "post_install: xiaomi_devauth online build installed (0x2010/40000002 + fid/prepare/load)"
   fi
+
+  # 2b) tmpfiles 立即生效（/run/sheng-devauth 给 daemon 写 last_uid）
+  systemd-tmpfiles --create /usr/lib/tmpfiles.d/sheng-devauth-online-fix.conf 2>/dev/null || {
+    mkdir -p /run/sheng-devauth && chmod 755 /run/sheng-devauth;
+  }
 
   # 3) 键盘链种子：仅在缺失时；最新来源是共享 persist 分区（sdf7）。
   #    qteesupplicant 的 CapabilityBoundingSet 只有 CAP_SYS_RAWIO（无 CAP_DAC_OVERRIDE），
@@ -75,6 +103,7 @@ post_install() {
       echo "  Boot Android once, authenticate the keyboard there, then on Linux:"
       echo "  mount -o ro /dev/disk/by-partlabel/persist /mnt/sheng-persist"
       echo "  cp -a /mnt/sheng-persist/data/devauth/. $KBDIR/"
+      echo "  OR: provision online directly: sheng-devauth-online-provision"
     fi
   fi
 
@@ -96,13 +125,21 @@ post_install() {
   fi
 
   echo "post_install: done. Verify: journalctl -u sheng-devauth --since -5min | grep 'devauth command error' (expect empty after keyboard challenge)"
+  echo "post_install: online provisioning (only when keyChain rotated/missing): sheng-devauth-online-provision"
 }
 
 pre_remove() {
   local TA=/usr/lib/firmware/qcom/sm8550/sheng/devauth.mbn
+  local CARDAPP=/usr/lib/firmware/qcom/sm8550/sheng/cardapp.mbn
   local BIN=/usr/bin/xiaomi_devauth
   [ -f "$BIN.bak-offline" ] && cp -f "$BIN.bak-offline" "$BIN" && chmod 755 "$BIN" && echo "pre_remove: stock xiaomi_devauth restored"
   [ -f "$TA.bak-stock" ] && cp -f "$TA.bak-stock" "$TA" && chmod 644 "$TA" && echo "pre_remove: stock devauth.mbn restored"
+  # cardapp 无 stock 快照则直接删（固件仓库本来就没有这个文件）
+  if [ -f "$CARDAPP.bak-stock" ]; then
+    cp -f "$CARDAPP.bak-stock" "$CARDAPP" && chmod 644 "$CARDAPP"
+  else
+    rm -f "$CARDAPP"
+  fi
   echo "pre_remove: online-key fix removed; OTA'd keyboard MCU will reject the offline token again (input suppressed after ~9 challenge rounds)."
   echo "pre_remove: keychain kept at /mnt/vendor/persist/data/devauth/; to re-apply just reinstall this package."
 }

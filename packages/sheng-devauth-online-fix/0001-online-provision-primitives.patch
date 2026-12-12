@@ -1,0 +1,418 @@
+diff --git a/Makefile b/Makefile
+index b2e22dc..f7ed2ec 100644
+--- a/Makefile
++++ b/Makefile
+@@ -2,8 +2,8 @@ LIBS=-Llibs -lminkadaptor -lqcomtee -lqcbor -Iminkipc -Iidl
+ 
+ .PHONY: idl
+ 
+-xiaomi_devauth: main.c
+-	$(CC) $(CFLAGS) $(LDFLAGS) -o $@ $< $(LIBS)
++xiaomi_devauth: main.c online.c
++	$(CC) $(CFLAGS) $(LDFLAGS) -o $@ main.c online.c $(LIBS)
+ 
+ idl:
+ 	idl/idlc idl/IAppController.idl -o idl/IAppController.h
+diff --git a/main.c b/main.c
+index 8708edb..9ade333 100644
+--- a/main.c
++++ b/main.c
+@@ -5,13 +5,16 @@
+ #include <syslog.h>
+ #include <errno.h>
+ #include <unistd.h>
++#include <sys/stat.h>
+ #include "MinkCom.h"
+ #include "IClientEnv.h"
+ #include "IQSEEComCompatAppLoader.h"
++#include "online.h"
+ 
+ #define DIST_NAME_SIZE 256
+ 
+-static int qseecom_start_tzapp(
++/* Non-static: online.c reuses this loader for the cardapp TA. */
++int qseecom_start_tzapp(
+ 	Object app_loader,
+ 	const char *file_path,
+ 	const char *app_name,
+@@ -65,7 +68,12 @@ struct nanosic_auth_req {
+     uint8_t challenge[16];
+ };
+ 
+-int main() {
++int main(int argc, char **argv)
++{
++	/* One-shot provisioning primitives (fid/prepare/load), see online.c. */
++	if (argc > 1)
++		return online_main(argc, argv);
++
+ 	Object root_env = Object_NULL;
+ 	Object client_env = Object_NULL;
+ 	int ret;
+@@ -109,7 +117,10 @@ int main() {
+ 	size_t recv_len;
+ 
+ 	char uid[] = "00000000000000000000000000000000";
+-	char keymeta[] = "00000002";
++	/* 2026-11 HyperOS OTA rotated the keyboard MCU to ONLINE derived keys:
++	 * token path 0x2020(offline) -> 0x2010(online), keymeta 00000002 -> 40000002.
++	 * (Same two constants the v1.5 binary patch flipped; now in source.) */
++	char keymeta[] = "40000002";
+ 	struct nanosic_auth_req req;
+ 	while (1) {
+ 		syslog(LOG_DEBUG, "Start wait for uid and keyboard challenge.\n");
+@@ -121,18 +132,26 @@ int main() {
+ 		syslog(LOG_DEBUG, "Got UID and keyboard challenge!\n");
+ 		byte2string(req.uid, 16, uid);
+ 		syslog(LOG_DEBUG, "UID=%s\n", uid);
++		/* Cache the last seen keyboard UID for sheng-devauth-online-provision. */
++		{
++			FILE *uf = fopen("/run/sheng-devauth/last_uid", "w");
++			if (uf) {
++				fputs(uid, uf);
++				fclose(uf);
++			}
++		}
+ 		/* RPMB listener 0x2000 is provided system-wide by qteesupplicant.
+ 		 * Registering another listener here returns Object_ERROR_BUSY and
+ 		 * prevents the keyboard token request from reaching devauth. */
+ 		memset(buffer_send, 0, 128);
+ 		memset(buffer_recv, 0, 128);
+ 		*(uint64_t *)(buffer_send + 0) = 0x1;
+-		*(uint32_t *)(buffer_send + 4) = 0x2020;
++		*(uint32_t *)(buffer_send + 4) = 0x2010;
+ 		memcpy(buffer_send + 12, uid, 32);
+ 		memcpy(buffer_send + 12 + 32, keymeta, 8);
+ 		memcpy(buffer_send + 12 + 40, req.challenge, 16);
+-		//devauth_OfflineToken_get - uses 16 random bytes from kb and 
+-		//offline key to produce offline pad token
++		//devauth_OnlineToken_get - derives the per-uid online key from the
++		//keyChain (SFS) and answers the keyboard challenge with it
+ 		ret = IQSEEComCompat_sendRequest(
+ 			app_controller,
+ 			buffer_send, 128,
+diff --git a/online.c b/online.c
+new file mode 100644
+index 0000000..4558e7d
+--- /dev/null
++++ b/online.c
+@@ -0,0 +1,301 @@
++/* Online provisioning primitives for the sheng keyboard devauth stack.
++ *
++ * Reverse-engineered protocol (see sheng-port/devauth-online-protocol.md):
++ *   devauth TA (ver=1): [u32 ver][u32 cmd][u32 len][payload@+12]
++ *                       response [u32 status][u32 len][payload@+8]
++ *     0x200d OnlineKey_withUid_prepare(json) -> response payload = JSON text
++ *     0x2009 OnlineKey_load(json)            -> status only
++ *   cardapp TA (ver=2!): same frame layout, but its dispatcher requires
++ *     input buffer >= 0x400C and output buffer >= 0x4008.
++ *     0x102 get fid -> status, len, payload = 32 raw bytes
++ *
++ * This file only speaks TEE. The HTTPS round trip lives in
++ * sheng-devauth-online-provision (bash + curl + python3). */
++
++#include <stdio.h>
++#include <stdlib.h>
++#include <string.h>
++#include <stdint.h>
++#include <errno.h>
++#include <unistd.h>
++#include <syslog.h>
++#include "MinkCom.h"
++#include "IClientEnv.h"
++#include "IQSEEComCompatAppLoader.h"
++#include "online.h"
++
++#define FW_DIR "/usr/lib/firmware/qcom/sm8550/sheng"
++#define DEVAUTH_BUF_SZ 0x8000 /* prepare responses carry RSA blobs */
++#define CARDAPP_BUF_SZ 0x4010 /* cardapp dispatcher hard-checks 0x400C/0x4008 */
++
++/* Provided by main.c (same file/size reader as the daemon path). */
++extern int qseecom_start_tzapp(Object app_loader, const char *file_path,
++			       const char *app_name, Object *app_controller);
++
++struct tee {
++	Object root_env;
++	Object client_env;
++	Object loader;
++	Object ctrl;
++};
++
++static int tee_open(struct tee *t, const char *app)
++{
++	int ret;
++
++	memset(t, 0, sizeof(*t));
++	ret = MinkCom_getRootEnvObject(&t->root_env);
++	if (ret) {
++		fprintf(stderr, "TEE root env failed, err=%d\n", ret);
++		return ret;
++	}
++	ret = MinkCom_getClientEnvObject(t->root_env, &t->client_env);
++	if (ret) {
++		fprintf(stderr, "TEE client env failed, err=%d\n", ret);
++		return ret;
++	}
++	ret = IClientEnv_open(t->client_env, 122, &t->loader);
++	if (ret) {
++		fprintf(stderr, "QSEECOM app loader failed, err=%d\n", ret);
++		return ret;
++	}
++	ret = qseecom_start_tzapp(t->loader, FW_DIR, app, &t->ctrl);
++	if (ret) {
++		fprintf(stderr, "load TA '%s' failed, err=%d\n", app, ret);
++		return ret;
++	}
++	return 0;
++}
++
++static void tee_close(struct tee *t)
++{
++	Object_RELEASE_IF(t->ctrl);
++	Object_RELEASE_IF(t->loader);
++	Object_RELEASE_IF(t->client_env);
++	Object_RELEASE_IF(t->root_env);
++}
++
++/* One framed request. payload may be NULL/0 (cardapp 0x102). resp may be
++ * NULL when the caller only needs the status. Returns the TA status. */
++static uint32_t ta_request(Object ctrl, uint32_t ver, uint32_t cmd,
++			   const uint8_t *payload, size_t payload_len,
++			   uint8_t *resp, size_t resp_sz, size_t *resp_len)
++{
++	uint8_t *send = calloc(1, resp_sz > payload_len + 16 ? resp_sz : payload_len + 16);
++	uint8_t *recv = calloc(1, resp_sz);
++	size_t send_len = 0, recv_len = 0;
++	int ret;
++	uint32_t status;
++
++	if (!send || !recv) {
++		free(send);
++		free(recv);
++		fprintf(stderr, "out of memory\n");
++		return 0xaa000006;
++	}
++
++	*(uint32_t *)(send + 0) = ver;
++	*(uint32_t *)(send + 4) = cmd;
++	*(uint32_t *)(send + 8) = (uint32_t)payload_len;
++	if (payload_len)
++		memcpy(send + 12, payload, payload_len);
++
++	ret = IQSEEComCompat_sendRequest(
++		ctrl,
++		send, resp_sz, /* send buffer pair */
++		recv, resp_sz, /* recv buffer pair */
++		send, resp_sz, &send_len,
++		recv, resp_sz, &recv_len,
++		NULL, 0,
++		1,
++		Object_NULL, Object_NULL,
++		Object_NULL, Object_NULL);
++	if (ret) {
++		fprintf(stderr, "sendRequest failed, err=%d\n", ret);
++		free(send);
++		free(recv);
++		return 0xffffffff;
++	}
++
++	status = *(uint32_t *)recv;
++	if (resp) {
++		size_t n = *(uint32_t *)(recv + 4);
++		if (n > resp_sz - 8)
++			n = resp_sz - 8;
++		memcpy(resp, recv + 8, n);
++		*resp_len = n;
++	}
++	free(send);
++	free(recv);
++	return status;
++}
++
++static int read_payload_arg(const char *arg, uint8_t **out, size_t *out_len)
++{
++	long sz;
++	uint8_t *buf;
++
++	if (strcmp(arg, "-") != 0) {
++		*out = (uint8_t *)strdup(arg);
++		*out_len = strlen(arg);
++		return 0;
++	}
++	if (fseek(stdin, 0L, SEEK_END) == 0) {
++		sz = ftell(stdin);
++		rewind(stdin);
++	} else {
++		sz = 1 << 20; /* pipe: read in one gulp, good enough here */
++	}
++	if (sz < 0)
++		return -1;
++	buf = malloc(sz + 1);
++	if (!buf)
++		return -1;
++	*out_len = fread(buf, 1, sz, stdin);
++	buf[*out_len] = 0;
++	*out = buf;
++	return 0;
++}
++
++/* Serial half of fid, mirroring Android libmt@1.3 getFid():
++ * 1) /proc/serial_num: skip 2 header bytes, read value, strip CR/LF
++ * 2) /etc/sheng-devauth/serial: single line
++ * (Android's last resort is sysprop ro.boot.cpuid minus "0x"; on Linux
++ * the user seeds the config file with that value.) */
++static int read_serial(char *out, size_t outsz)
++{
++	FILE *f;
++	size_t n;
++
++	f = fopen("/proc/serial_num", "r");
++	if (f) {
++		fseek(f, 2, SEEK_SET);
++		n = fread(out, 1, outsz - 1, f);
++		fclose(f);
++		while (n && (out[n - 1] == '\n' || out[n - 1] == '\r'))
++			n--;
++		if (n > 0) {
++			out[n] = 0;
++			return 0;
++		}
++	}
++	f = fopen("/etc/sheng-devauth/serial", "r");
++	if (f) {
++		n = fread(out, 1, outsz - 1, f);
++		fclose(f);
++		while (n && (out[n - 1] == '\n' || out[n - 1] == '\r' ||
++			     out[n - 1] == ' ' || out[n - 1] == '\t'))
++			n--;
++		if (n > 0) {
++			out[n] = 0;
++			return 0;
++		}
++	}
++	return -1;
++}
++
++static int cmd_fid(void)
++{
++	struct tee t;
++	uint8_t resp[CARDAPP_BUF_SZ];
++	size_t resp_len = 0;
++	uint32_t status;
++	char hex[65];
++	char serial[64];
++	size_t i;
++	int ret;
++
++	ret = tee_open(&t, "cardapp");
++	if (ret)
++		return 3;
++
++	status = ta_request(t.ctrl, 2 /* cardapp wants ver=2 */, 0x102,
++			    NULL, 0, resp, sizeof(resp), &resp_len);
++	tee_close(&t);
++
++	if (status) {
++		fprintf(stderr, "cardapp 0x102 status 0x%08x\n", status);
++		return 3;
++	}
++	if (resp_len != 32) {
++		fprintf(stderr, "unexpected fid length %zu (want 32)\n", resp_len);
++		return 3;
++	}
++	for (i = 0; i < 32; i++)
++		sprintf(hex + i * 2, "%02x", resp[i]);
++	if (read_serial(serial, sizeof(serial))) {
++		fprintf(stderr, "no serial: neither /proc/serial_num nor "
++				"/etc/sheng-devauth/serial (seed it with the "
++				"device cpuid, see online-provision SOP)\n");
++		return 3;
++	}
++	printf("%s_%s\n", hex, serial);
++	return 0;
++}
++
++static int run_devauth_cmd(uint32_t cmd, const char *payload_arg)
++{
++	struct tee t;
++	uint8_t *payload = NULL;
++	size_t payload_len = 0;
++	uint8_t *resp = NULL;
++	size_t resp_len = 0;
++	uint32_t status;
++	int ret;
++
++	if (read_payload_arg(payload_arg, &payload, &payload_len)) {
++		fprintf(stderr, "cannot read payload\n");
++		return 2;
++	}
++
++	ret = tee_open(&t, "devauth");
++	if (ret) {
++		free(payload);
++		return 3;
++	}
++
++	/* prepare (0x200d) returns a JSON document; load (0x2009) returns
++	 * only a status. Allocate response room in both cases. */
++	resp = malloc(DEVAUTH_BUF_SZ);
++	if (!resp) {
++		tee_close(&t);
++		free(payload);
++		fprintf(stderr, "out of memory\n");
++		return 3;
++	}
++	status = ta_request(t.ctrl, 1, cmd, payload, payload_len,
++			    resp, DEVAUTH_BUF_SZ, &resp_len);
++	tee_close(&t);
++	free(payload);
++
++	printf("%u\n", status);
++	if (cmd == 0x200d && status == 0 && resp_len)
++		fwrite(resp, 1, resp_len, stdout);
++	printf("\n");
++	free(resp);
++	return status == 0 ? 0 : 3;
++}
++
++static void usage(void)
++{
++	fprintf(stderr,
++		"usage: xiaomi_devauth fid\n"
++		"       xiaomi_devauth prepare '<json>'|-\n"
++		"       xiaomi_devauth load '<json>'|-\n");
++}
++
++int online_main(int argc, char **argv)
++{
++	if (argc < 2) {
++		usage();
++		return 2;
++	}
++	if (!strcmp(argv[1], "fid") && argc == 2)
++		return cmd_fid();
++	if (!strcmp(argv[1], "prepare") && argc == 3)
++		return run_devauth_cmd(0x200d, argv[2]);
++	if (!strcmp(argv[1], "load") && argc == 3)
++		return run_devauth_cmd(0x2009, argv[2]);
++	usage();
++	return 2;
++}
+diff --git a/online.h b/online.h
+new file mode 100644
+index 0000000..24b60d4
+--- /dev/null
++++ b/online.h
+@@ -0,0 +1,12 @@
++#ifndef ONLINE_H
++#define ONLINE_H
++
++/* Online provisioning primitives (sheng keyboard, 2026-12 protocol RE):
++ *   xiaomi_devauth fid           -> "<hex(cardapp 0x102 32B)>_<serial>"
++ *   xiaomi_devauth prepare <json> -> devauth TA 0x200d OnlineKey_withUid_prepare
++ *   xiaomi_devauth load <json>    -> devauth TA 0x2009 OnlineKey_load
++ * JSON payload may be given as an argv string or "-" (stdin).
++ * Protocol facts are documented in sheng-port/devauth-online-protocol.md. */
++int online_main(int argc, char **argv);
++
++#endif

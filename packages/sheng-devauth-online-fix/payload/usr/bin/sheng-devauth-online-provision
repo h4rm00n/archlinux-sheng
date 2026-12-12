@@ -1,0 +1,87 @@
+#!/bin/bash
+# sheng 键盘在线派生密钥开通（Linux 侧自动联网版）
+#
+# 协议逆向定案：~/sheng-port/devauth-online-protocol.md（2026-12-12）
+#   1. TA 0x200d prepare({"fid","uid","keymeta"}) -> 服务器请求串
+#   2. POST {"data":<TA返回>,"timestamp":"<ms>"} 到 authenticator.pt.xiaomi.com
+#   3. 响应 code==0 的 data + uid + keymeta 回灌 TA 0x2009 -> 落 SFS keyChain
+# 本脚本只做编排；TEE 帧操作在 xiaomi_devauth fid/prepare/load 子命令里。
+#
+# 用法: sheng-devauth-online-provision [uid_hex32]   (缺省读 /run/sheng-devauth/last_uid)
+# 依赖: curl python3 xiaomi_devauth(含 online 补丁) cardapp.mbn + devauth.mbn(固件目录)
+# 环境: URL 覆盖默认端点; KEYMETA 覆盖 40000002; SERIAL 覆盖序列号文件
+set -euo pipefail
+
+BIN=xiaomi_devauth
+URL="${URL:-https://authenticator.pt.xiaomi.com/api/v1/device/v2/key}"
+KEYMETA="${KEYMETA:-40000002}"
+UID_HEX="${1:-}"
+
+die(){ echo "ERROR: $*" >&2; exit 1; }
+step(){ echo "==> $*" >&2; }
+
+[ "$(id -u)" = 0 ] || die "需要 root（TA 与 SFS 代理都要求）"
+
+# ---- uid ----
+if [ -z "$UID_HEX" ]; then
+    [ -r /run/sheng-devauth/last_uid ] && UID_HEX=$(cat /run/sheng-devauth/last_uid)
+fi
+[ -n "$UID_HEX" ] || die "没有键盘 UID：先插一次键盘（认证 daemon 会写 /run/sheng-devauth/last_uid），或作为参数传入"
+echo "$UID_HEX" | grep -qE '^[0-9a-fA-F]{32}$' || die "UID 格式不对（需要 32 位 hex）：$UID_HEX"
+UID_HEX=$(echo "$UID_HEX" | tr 'A-F' 'a-f')
+[ "${#KEYMETA}" = 8 ] || die "KEYMETA 需要 8 位 hex：$KEYMETA"
+
+# ---- fid ----
+step "取 fid（cardapp TA 0x102 + serial）"
+FID=$("$BIN" fid) || die "取 fid 失败（cardapp.mbn 在固件目录？serial 配了？）"
+echo "    fid = $FID" >&2
+
+# ---- prepare ----
+step "TA 0x200d prepare"
+CONTENT=$(python3 - "$FID" "$UID_HEX" "$KEYMETA" <<'PY'
+import base64, binascii, sys
+fid, uid, km = sys.argv[1:4]
+b = lambda s: base64.b64encode(s).decode()
+print('{"fid":"%s","uid":"%s","keymeta":"%s"}' % (
+    b(fid.encode()), b(binascii.unhexlify(uid)), b(binascii.unhexlify(km))))
+PY
+)
+PREP=$(mktemp) ; STAGE=$(mktemp)
+"$BIN" prepare "$CONTENT" > "$STAGE"
+read -r STATUS < "$STAGE"
+[ "$STATUS" = "0" ] || die "prepare 失败，TA status=0x$(printf '%08x' "$STATUS")（cardapp TA 没加载上？）"
+tail -n +2 "$STAGE" | tr -d '\n' > "$PREP"
+PREP_DATA=$(cat "$PREP")
+[ -n "$PREP_DATA" ] || die "prepare 返回空数据"
+step "prepare 请求串 $(wc -c < "$PREP") 字节"
+
+# ---- POST ----
+TIMESTAMP=$(python3 -c 'import time; print(int(time.time()*1000))')
+BODY=$(printf '{"data":%s,"timestamp":"%s"}' "$PREP_DATA" "$TIMESTAMP")
+step "POST $URL"
+RSP=$(curl -sS -L -X POST -H 'Content-Type: application/json' \
+      --data-binary "$BODY" --max-time 30 "$URL") || die "HTTPS 请求失败"
+RSP_CODE=$(printf '%s' "$RSP" | python3 -c 'import json,sys; print(json.load(sys.stdin).get("code",-1))')
+RSP_MSG=$(printf '%s' "$RSP" | python3 -c 'import json,sys; print(json.load(sys.stdin).get("message",""))')
+[ "$RSP_CODE" = "0" ] || die "服务器拒绝 code=$RSP_CODE message=$RSP_MSG"
+
+# ---- load ----
+step "TA 0x2009 load"
+LOADDATA=$(printf '%s' "$RSP" | python3 - "$UID_HEX" "$KEYMETA" <<'PY'
+import base64, binascii, json, sys
+uid, km = sys.argv[1:3]
+b = lambda s: base64.b64encode(s).decode()
+d = json.load(sys.stdin)["data"]
+d["uid"] = b(binascii.unhexlify(uid))
+d["keymeta"] = b(binascii.unhexlify(km))
+print(json.dumps(d, separators=(',', ':')).replace('\\/', '/'))
+PY
+)
+"$BIN" load "$LOADDATA" > "$STAGE"
+read -r STATUS < "$STAGE"
+rm -f "$PREP" "$STAGE"
+[ "$STATUS" = "0" ] || die "load 失败，TA status=0x$(printf '%08x' "$STATUS")"
+
+echo "✅ 在线派生密钥开通成功（keyChain 已落 SFS）" >&2
+echo "   重启 sheng-devauth 后让键盘应答一次挑战即可验证：" >&2
+echo "   systemctl restart sheng-devauth && journalctl -u sheng-devauth -f" >&2

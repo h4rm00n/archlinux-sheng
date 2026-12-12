@@ -5,6 +5,17 @@ pre_install() {
   return 0
 }
 
+pre_upgrade() {
+  return 0
+}
+
+# pacman 的升级路径跑的是 post_upgrade 不是 post_install（Debian postinst 一体两用
+# 的惯性坑）——缺了它，存量设备 1.5→2.1 这类升级会静默跳过 TA/cardapp/二进制钉版、
+# seed 服务 enable 和 daemon 重启（2026-12-12 实装时发现）
+post_upgrade() {
+  post_install
+}
+
 post_install() {
   local FIXDIR=/usr/lib/sheng-devauth-online-fix
   local TA=/usr/lib/firmware/qcom/sm8550/sheng/devauth.mbn

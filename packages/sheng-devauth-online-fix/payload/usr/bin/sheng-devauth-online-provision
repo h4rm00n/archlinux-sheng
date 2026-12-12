@@ -1,21 +1,32 @@
 #!/bin/bash
-# sheng 键盘在线派生密钥开通（Linux 侧自动联网版）
+# sheng 键盘在线派生密钥开通（Linux 侧自动联网版，v2.2 代理式）
 #
 # 协议逆向定案：~/sheng-port/devauth-online-protocol.md（2026-12-12）
 #   1. TA 0x200d prepare({"fid","uid","keymeta"}) -> 服务器请求串
 #   2. POST {"data":<TA返回>,"timestamp":"<ms>"} 到 authenticator.pt.xiaomi.com
 #   3. 响应 code==0 的 data + uid + keymeta 回灌 TA 0x2009 -> 落 SFS keyChain
-# 本脚本只做编排；TEE 帧操作在 xiaomi_devauth fid/prepare/load 子命令里。
+#
+# 重要架构说明（2026-12-12 排障定案）：devauth TA 的经典命令通道同一时刻只认
+# boot daemon（sheng-devauth.service）那一条长连接；短命 CLI 进程的第二连接
+# invoke 一律 QCOMTEE_MSG_ERROR_DEFUNCT(-90)，与缓冲大小无关。因此 prepare/load
+# 默认走触发文件代理（daemon 的 provision 线程在自己的连接上代跑），仅当
+# daemon 未运行时回退直连（PROVISION_DIRECT=1 强制直连，需自行停 daemon）。
+#
+# 帧格式（Android odm libmidevauth.so 反编译定案）：
+#   devauth 缓冲 0x1000、len = strlen+1（NUL 计入）——尺寸不对会崩 TA
 #
 # 用法: sheng-devauth-online-provision [uid_hex32]   (缺省读 /run/sheng-devauth/last_uid)
 # 依赖: curl python3 xiaomi_devauth(含 online 补丁) cardapp.mbn + devauth.mbn(固件目录)
-# 环境: URL 覆盖默认端点; KEYMETA 覆盖 40000002; SERIAL 覆盖序列号文件
+# 环境: URL 覆盖默认端点; KEYMETA 覆盖 40000002; SERIAL 覆盖序列号文件;
+#       PROVISION_DIRECT=1 直连模式（需先 systemctl stop sheng-devauth）
 set -euo pipefail
 
 BIN=xiaomi_devauth
 URL="${URL:-https://authenticator.pt.xiaomi.com/api/v1/device/v2/key}"
 KEYMETA="${KEYMETA:-40000002}"
 UID_HEX="${1:-}"
+REQ=/run/sheng-devauth/provision-req
+RSP=/run/sheng-devauth/provision-rsp
 
 die(){ echo "ERROR: $*" >&2; exit 1; }
 step(){ echo "==> $*" >&2; }
@@ -30,6 +41,42 @@ fi
 echo "$UID_HEX" | grep -qE '^[0-9a-fA-F]{32}$' || die "UID 格式不对（需要 32 位 hex）：$UID_HEX"
 UID_HEX=$(echo "$UID_HEX" | tr 'A-F' 'a-f')
 [ "${#KEYMETA}" = 8 ] || die "KEYMETA 需要 8 位 hex：$KEYMETA"
+
+# ---- TA 命令执行：代理（默认）或直连 ----
+# 用法: ta_call <prepare|load|ver|keyprep> <json 或 ->；成功时输出 data（prepare）
+PROXY_MODE=1
+if [ "${PROVISION_DIRECT:-0}" = "1" ]; then
+    PROXY_MODE=0
+elif ! systemctl is-active --quiet sheng-devauth 2>/dev/null; then
+    echo "NOTE: sheng-devauth 未运行，回退直连模式（TA 可能需要键盘挑战才可用）" >&2
+    PROXY_MODE=0
+fi
+
+ta_call(){
+    local cmd="$1" json="$2"
+    if [ "$PROXY_MODE" = "1" ]; then
+        rm -f "$RSP"
+        printf '%s\n%s\n' "$cmd" "$json" > "$REQ"
+        local i
+        for i in $(seq 1 50); do
+            [ -f "$RSP" ] && break
+            sleep 0.2
+        done
+        [ -f "$RSP" ] || die "daemon 10s 未响应 provision 触发（sheng-devauth 在跑？版本含代理线程？）"
+        read -r TA_STATUS < "$RSP"
+        tail -n +2 "$RSP" | tr -d '\n'
+    else
+        local out st
+        out=$(mktemp)
+        if [ "$json" = "-" ]; then
+            "$BIN" "$cmd" - > "$out" 2>/dev/null || st=$?
+        else
+            "$BIN" "$cmd" "$json" > "$out" 2>/dev/null || st=$?
+        fi
+        TA_STATUS=${st:-0}
+        tail -n +1 "$out" | tr -d '\n'
+    fi
+}
 
 # ---- fid ----
 step "取 fid（cardapp TA 0x102 + serial）"
@@ -46,28 +93,24 @@ print('{"fid":"%s","uid":"%s","keymeta":"%s"}' % (
     b(fid.encode()), b(binascii.unhexlify(uid)), b(binascii.unhexlify(km))))
 PY
 )
-PREP=$(mktemp) ; STAGE=$(mktemp)
-"$BIN" prepare "$CONTENT" > "$STAGE"
-read -r STATUS < "$STAGE"
-[ "$STATUS" = "0" ] || die "prepare 失败，TA status=0x$(printf '%08x' "$STATUS")（cardapp TA 没加载上？）"
-tail -n +2 "$STAGE" | tr -d '\n' > "$PREP"
-PREP_DATA=$(cat "$PREP")
+PREP_DATA=$(ta_call prepare "$CONTENT")
+[ "$TA_STATUS" = "0" ] || die "prepare 失败，TA status=0x$(printf '%08x' "$TA_STATUS")"
 [ -n "$PREP_DATA" ] || die "prepare 返回空数据"
-step "prepare 请求串 $(wc -c < "$PREP") 字节"
+step "prepare 请求串 ${#PREP_DATA} 字符"
 
 # ---- POST ----
 TIMESTAMP=$(python3 -c 'import time; print(int(time.time()*1000))')
 BODY=$(printf '{"data":%s,"timestamp":"%s"}' "$PREP_DATA" "$TIMESTAMP")
 step "POST $URL"
-RSP=$(curl -sS -L -X POST -H 'Content-Type: application/json' \
+RSPJ=$(curl -sS -L -X POST -H 'Content-Type: application/json' \
       --data-binary "$BODY" --max-time 30 "$URL") || die "HTTPS 请求失败"
-RSP_CODE=$(printf '%s' "$RSP" | python3 -c 'import json,sys; print(json.load(sys.stdin).get("code",-1))')
-RSP_MSG=$(printf '%s' "$RSP" | python3 -c 'import json,sys; print(json.load(sys.stdin).get("message",""))')
+RSP_CODE=$(printf '%s' "$RSPJ" | python3 -c 'import json,sys; print(json.load(sys.stdin).get("code",-1))')
+RSP_MSG=$(printf '%s' "$RSPJ" | python3 -c 'import json,sys; print(json.load(sys.stdin).get("message",""))')
 [ "$RSP_CODE" = "0" ] || die "服务器拒绝 code=$RSP_CODE message=$RSP_MSG"
 
 # ---- load ----
 step "TA 0x2009 load"
-LOADDATA=$(printf '%s' "$RSP" | python3 - "$UID_HEX" "$KEYMETA" <<'PY'
+LOADDATA=$(printf '%s' "$RSPJ" | python3 - "$UID_HEX" "$KEYMETA" <<'PY'
 import base64, binascii, json, sys
 uid, km = sys.argv[1:3]
 b = lambda s: base64.b64encode(s).decode()
@@ -77,10 +120,9 @@ d["keymeta"] = b(binascii.unhexlify(km))
 print(json.dumps(d, separators=(',', ':')).replace('\\/', '/'))
 PY
 )
-"$BIN" load "$LOADDATA" > "$STAGE"
-read -r STATUS < "$STAGE"
-rm -f "$PREP" "$STAGE"
-[ "$STATUS" = "0" ] || die "load 失败，TA status=0x$(printf '%08x' "$STATUS")"
+TA_STATUS=0
+ta_call load "$LOADDATA" > /dev/null
+[ "$TA_STATUS" = "0" ] || die "load 失败，TA status=0x$(printf '%08x' "$TA_STATUS")"
 
 echo "✅ 在线派生密钥开通成功（keyChain 已落 SFS）" >&2
 echo "   重启 sheng-devauth 后让键盘应答一次挑战即可验证：" >&2

@@ -371,10 +371,10 @@ index 8708edb..b58a390 100644
  			if (*(uint32_t *)buffer_recv != 0xaa00000d) {
 diff --git a/online.c b/online.c
 new file mode 100644
-index 0000000..4558e7d
+index 0000000..3d4f808
 --- /dev/null
 +++ b/online.c
-@@ -0,0 +1,301 @@
+@@ -0,0 +1,334 @@
 +/* Online provisioning primitives for the sheng keyboard devauth stack.
 + *
 + * Reverse-engineered protocol (see sheng-port/devauth-online-protocol.md):
@@ -399,10 +399,14 @@ index 0000000..4558e7d
 +#include "MinkCom.h"
 +#include "IClientEnv.h"
 +#include "IQSEEComCompatAppLoader.h"
++#include "IQSEEComCompat.h"
 +#include "online.h"
 +
 +#define FW_DIR "/usr/lib/firmware/qcom/sm8550/sheng"
-+#define DEVAUTH_BUF_SZ 0x8000 /* prepare responses carry RSA blobs */
++/* 2026-12-12 从 odm 分区挖出 Android 原版 libmidevauth.so 反编译定案：
++ * 0x200d 用 0x1000 缓冲 + len=strlen+1（NUL 计入）。此前 0x8000/0x4010/128
++ * 全部走不通——尺寸不对会直接崩 TA（QCOMTEE_MSG_ERROR_DEFUNCT -90）。 */
++#define DEVAUTH_BUF_SZ 0x1000 /* Android midevauthd 同款 */
 +#define CARDAPP_BUF_SZ 0x4010 /* cardapp dispatcher hard-checks 0x400C/0x4008 */
 +
 +/* Provided by main.c (same file/size reader as the daemon path). */
@@ -441,6 +445,19 @@ index 0000000..4558e7d
 +		fprintf(stderr, "load TA '%s' failed, err=%d\n", app, ret);
 +		return ret;
 +	}
++	/* DEVAUTH_RELOAD=1: 卸载驻留实例后重载，让本进程成为唯一首连接。
++	 * 2026-12-12 排障：boot daemon（另一连接）在位时，第二连接的 sendRequest
++	 * 无论缓冲多大都报 EMSGSIZE(-90)；此开关用于验证"连接身份"假设 */
++	if (getenv("DEVAUTH_RELOAD")) {
++		int32_t uret = IQSEEComCompat_unload(t->ctrl);
++		fprintf(stderr, "DBG unload old instance: %d\n", uret);
++		Object_RELEASE_IF(t->ctrl);
++		ret = qseecom_start_tzapp(t->loader, FW_DIR, app, &t->ctrl);
++		if (ret) {
++			fprintf(stderr, "reload TA '%s' failed, err=%d\n", app, ret);
++			return ret;
++		}
++	}
 +	return 0;
 +}
 +
@@ -454,7 +471,7 @@ index 0000000..4558e7d
 +
 +/* One framed request. payload may be NULL/0 (cardapp 0x102). resp may be
 + * NULL when the caller only needs the status. Returns the TA status. */
-+static uint32_t ta_request(Object ctrl, uint32_t ver, uint32_t cmd,
++uint32_t devauth_ta_request(Object ctrl, uint32_t ver, uint32_t cmd,
 +			   const uint8_t *payload, size_t payload_len,
 +			   uint8_t *resp, size_t resp_sz, size_t *resp_len)
 +{
@@ -473,9 +490,25 @@ index 0000000..4558e7d
 +
 +	*(uint32_t *)(send + 0) = ver;
 +	*(uint32_t *)(send + 4) = cmd;
-+	*(uint32_t *)(send + 8) = (uint32_t)payload_len;
++	/* 帧 = [ver][cmd][len][payload@+12]。len 语义（Android libmidevauth.so 反编译
++	 * 定案）：devauth(ver=1) 传 strlen+1（NUL 计入）；cardapp(ver=2) 无此惯例，
++	 * 保持 payload_len。0xaa000002 = TA 的 cJSON 解析失败（len 给错或载荷截断） */
++	if (ver >= 2)
++		*(uint32_t *)(send + 8) = (uint32_t)payload_len;
++	else
++		*(uint32_t *)(send + 8) = (uint32_t)payload_len + 1;
 +	if (payload_len)
 +		memcpy(send + 12, payload, payload_len);
++
++	/* DEVAUTH_DEBUG=1: dump the frame we actually hand to sendRequest */
++	if (getenv("DEVAUTH_DEBUG")) {
++		size_t n = 12 + payload_len;
++		fprintf(stderr, "DBG frame ver=%u cmd=0x%x len=%u bytes=%zu\n",
++			ver, cmd, *(uint32_t *)(send + 8), n);
++		for (size_t i = 0; i < n && i < 320; i++)
++			fprintf(stderr, "%02x%s", send[i], (i % 16 == 15) ? "\n" : " ");
++		fprintf(stderr, "\n");
++	}
 +
 +	ret = IQSEEComCompat_sendRequest(
 +		ctrl,
@@ -586,7 +619,7 @@ index 0000000..4558e7d
 +	if (ret)
 +		return 3;
 +
-+	status = ta_request(t.ctrl, 2 /* cardapp wants ver=2 */, 0x102,
++	status = devauth_ta_request(t.ctrl, 2 /* cardapp wants ver=2 */, 0x102,
 +			    NULL, 0, resp, sizeof(resp), &resp_len);
 +	tee_close(&t);
 +
@@ -640,7 +673,7 @@ index 0000000..4558e7d
 +		fprintf(stderr, "out of memory\n");
 +		return 3;
 +	}
-+	status = ta_request(t.ctrl, 1, cmd, payload, payload_len,
++	status = devauth_ta_request(t.ctrl, 1, cmd, payload, payload_len,
 +			    resp, DEVAUTH_BUF_SZ, &resp_len);
 +	tee_close(&t);
 +	free(payload);
@@ -678,12 +711,16 @@ index 0000000..4558e7d
 +}
 diff --git a/online.h b/online.h
 new file mode 100644
-index 0000000..24b60d4
+index 0000000..78a11c0
 --- /dev/null
 +++ b/online.h
-@@ -0,0 +1,12 @@
+@@ -0,0 +1,24 @@
 +#ifndef ONLINE_H
 +#define ONLINE_H
++
++#include <stddef.h>
++#include <stdint.h>
++#include "MinkCom.h"
 +
 +/* Online provisioning primitives (sheng keyboard, 2026-12 protocol RE):
 + *   xiaomi_devauth fid           -> "<hex(cardapp 0x102 32B)>_<serial>"
@@ -692,5 +729,13 @@ index 0000000..24b60d4
 + * JSON payload may be given as an argv string or "-" (stdin).
 + * Protocol facts are documented in sheng-port/devauth-online-protocol.md. */
 +int online_main(int argc, char **argv);
++
++/* One framed devauth request. Exposed so the daemon can serve provision
++ * triggers (prepare/load) on its own long-lived TEE connection — second
++ * connections from short-lived CLI processes get QTEE defunct-object
++ * errors (-90) once the boot daemon owns the app (2026-12-12 finding). */
++uint32_t devauth_ta_request(Object ctrl, uint32_t ver, uint32_t cmd,
++			    const uint8_t *payload, size_t payload_len,
++			    uint8_t *resp, size_t resp_sz, size_t *resp_len);
 +
 +#endif

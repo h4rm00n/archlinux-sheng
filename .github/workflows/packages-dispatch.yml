@@ -1,0 +1,35 @@
+name: Build Device Packages (manual)
+
+# h4rm00n fork：手动单独触发设备包构建（不跑 rootfs 组装）。
+# 为什么需要这层包装：_packages.yml 是 workflow_call-only（它的 outputs 引用 jobs
+# 上下文，加 workflow_dispatch 会导致 GitHub 拒绝解析整个文件），dispatch 入口
+# 只能由一个普通工作流通过 workflow_call 转发进来。
+# 用法：Actions 页手动触发，全部默认值即可（source_repo 默认本 fork）。
+
+on:
+  workflow_dispatch:
+    inputs:
+      kernel_source:
+        description: 'prebuilt 或 custom_build（不影响纯 payload 包）'
+        required: false
+        type: string
+        default: 'prebuilt'
+      kernel_release:
+        description: 'prebuilt 内核 release（不影响纯 payload 包）'
+        required: false
+        type: string
+        default: '7.2.6'
+
+permissions:
+  contents: read
+  actions: read
+  packages: read
+
+jobs:
+  packages:
+    name: Build Device Packages
+    uses: ./.github/workflows/_packages.yml
+    with:
+      source_repo: ${{ github.repository }}
+      kernel_source: ${{ inputs.kernel_source }}
+      kernel_release: ${{ inputs.kernel_release }}

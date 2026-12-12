@@ -74,47 +74,9 @@ on:
         required: false
         type: string
         default: ''
-  # h4rm00n fork：允许手动单独触发（只跑包构建，不跑 rootfs 组装——
-  # 改包后想快速验证/取包时用，全部作业默认值即可，source_repo 留空走 fork 自己）
-  workflow_dispatch:
-    inputs:
-      kernel_source:
-        description: 'prebuilt 或 custom_build'
-        required: false
-        type: string
-        default: 'prebuilt'
-      kernel_repo:
-        required: false
-        type: string
-        default: 'https://github.com/ianchb/sm8550-mainline'
-      kernel_branch:
-        required: false
-        type: string
-        default: 'sheng-7.2.6'
-      kernel_config:
-        required: false
-        type: string
-        default: 'sm8550.config'
-      firmware_repo:
-        required: false
-        type: string
-        default: 'https://github.com/ianchb/sheng-firmware'
-      firmware_branch:
-        required: false
-        type: string
-        default: 'master'
-      source_repo:
-        required: false
-        type: string
-        default: 'h4rm00n/archlinux-sheng'
-      rootfs_base:
-        required: false
-        type: string
-        default: 'alarm'
-      kernel_release:
-        required: false
-        type: string
-        default: ''
+    # 注意：本工作流不能加 workflow_dispatch——workflow_call 的 outputs 用了 jobs
+    # 上下文，GitHub 解析器对 dispatch/push 事件直接拒绝整个文件（2026-12-12 实测
+    # 0s 失败）。单独构建包用 packages-dispatch.yml 包装。
     outputs:
       kernel_version:
         description: 'custom_build 时的内核版本'

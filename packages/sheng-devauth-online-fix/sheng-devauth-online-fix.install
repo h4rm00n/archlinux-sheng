@@ -88,6 +88,19 @@ post_install() {
     mkdir -p /run/sheng-devauth && chmod 755 /run/sheng-devauth;
   }
 
+  # 2c) serial 种子（fid = cardapp 0x102 十六进制 + "_" + serial）：Android 的
+  #     /proc/serial_num 主线没有；本机真值 = ro.boot.cpuid 去 "0x" 前缀（cmdline
+  #     实证 androidboot.cpuid=0x0000043744dd2488）。只许缺失时写入，不覆盖人工
+  #     修正；该兜底值与 Android 真实 serial 的对账仍待办（devauth-online-protocol.md）。
+  local SERIAL=/etc/sheng-devauth/serial
+  if [ ! -f "$SERIAL" ]; then
+    mkdir -p /etc/sheng-devauth
+    printf '0000043744dd2488\n' > "$SERIAL" && chmod 644 "$SERIAL"
+    echo "post_install: serial seeded (cpuid fallback, pending Android fid reconciliation)"
+  else
+    echo "post_install: serial already present, skip"
+  fi
+
   # 3) 键盘链种子：仅在缺失时；最新来源是共享 persist 分区（sdf7）。
   #    qteesupplicant 的 CapabilityBoundingSet 只有 CAP_SYS_RAWIO（无 CAP_DAC_OVERRIDE），
   #    cp -a 会保留 Android uid 1000(system) → 在 Linux 上是普通用户 → EACCES → 0xaa00000c。

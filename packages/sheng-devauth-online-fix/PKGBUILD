@@ -17,7 +17,7 @@
 #   "strings 特征检测"（grep -aq prepare）判断是否已是在线版。
 pkgname=sheng-devauth-online-fix
 pkgver=2.2
-pkgrel=1
+pkgrel=2
 pkgdesc="Keyboard auth online provisioning for Xiaomi Pad 6S Pro (sheng): OS3.0.306 TA + cardapp TA + source-built online xiaomi_devauth + provision script"
 arch=('aarch64')
 url="https://github.com/h4rm00n/archlinux-sheng"

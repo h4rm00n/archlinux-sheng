@@ -106,6 +106,13 @@ printf 'root:%s\n' "$ROOTFS_PASSWORD" | chpasswd
 rm -f /root/build.pw
 log "已设置 $USERNAME 与 root 的密码"
 
+# ALARM 底包自带的出厂默认用户 alarm（默认密码 alarm，且在 wheel 组）——
+# 无人使用，纯攻击面（2026-12-12 首刷实机清理过一次），镜像里直接移除
+if id alarm >/dev/null 2>&1; then
+  userdel -r alarm 2>/dev/null || userdel alarm || warn "移除默认用户 alarm 失败，请人工处理"
+  log "已移除 ALARM 出厂默认用户 alarm"
+fi
+
 # ---------------------------------------------------------------------------
 # 4) 网络
 # ---------------------------------------------------------------------------

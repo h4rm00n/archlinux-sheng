@@ -73,7 +73,9 @@ post_install() {
       echo "post_install: xiaomi_devauth already this build, skip"
     fi
   else
-    if [ ! -f "$BIN.bak-offline" ] || [ "$(md5 "$BIN.bak-offline")" != "$(md5 "$BIN")" ]; then
+    # 只在无快照时存：else 分支的当前二进制可能是旧版 offline-fix（如 v1.5）而非真
+    # stock，按"不同就覆盖"会把真 stock 快照冲掉（2026-12-12 实机升级踩过）
+    if [ ! -f "$BIN.bak-offline" ]; then
       cp -a "$BIN" "$BIN.bak-offline.new" && mv -f "$BIN.bak-offline.new" "$BIN.bak-offline"
       echo "post_install: snapshotted stock binary -> $BIN.bak-offline"
     fi

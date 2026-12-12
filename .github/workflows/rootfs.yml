@@ -392,6 +392,9 @@ jobs:
       - name: Collect sheng-wlan-mac
         uses: actions/download-artifact@v8
         with: { name: sheng-wlan-mac-pkg, path: pkgs }
+      - name: Collect sheng-tablet-mode
+        uses: actions/download-artifact@v8
+        with: { name: sheng-tablet-mode-pkg, path: pkgs }
       # SDDM（显示管理器）：只有 holo-core 模式需要 —— Holo 源里没有任何显示管理器，
       # 由本仓库自己 makepkg 构建（见 _packages.yml 的 build-sddm 作业 + packages/sddm/）。
       - name: Collect sddm (holo-core only, optional)

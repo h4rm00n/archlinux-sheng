@@ -1,0 +1,14 @@
+[Unit]
+Description=sheng synthetic tablet-mode switch (detached keyboard => tablet mode)
+Comment=Makes GNOME keep auto-rotate available when the keyboard is detached
+After=multi-user.target
+
+[Service]
+Type=simple
+ExecStartPre=/usr/sbin/modprobe uinput
+ExecStart=/usr/bin/python3 /usr/local/bin/sheng-tablet-mode.py
+Restart=always
+RestartSec=2
+
+[Install]
+WantedBy=graphical.target

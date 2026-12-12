@@ -1,0 +1,25 @@
+# Maintainer: h4rm00n
+# 来源：sheng-tablet-mode（2026-12-07 GNOME 时代逆向定案，另一会话存档
+#       ~/sheng-port/sheng-tablet-mode/；根因链见记忆 sheng-autorotate-tablet-mode-fix）
+# 作用：sheng 的折叠霍尔（gpio-keys）只在键盘后折时报 SW_TABLET_MODE=1，拔掉/平铺
+#       都报 0 → 桌面（GNOME touch_mode / KWin TabletModeManager 同理）在纯平板形态
+#       关掉自动旋转。本守护进程合成 uinput 开关：tablet = 键盘未吸附 OR 真实开关=1。
+#       KDE/KWin 的多开关聚合是"任一为 1 即平板态"，比 mutter 更宽容，同一修法直接适用
+#       （2026-12-12 Arch 实机部署验证：附平铺=0 锁定、拔出/后折=1 可旋转）。
+# 依赖：python-evdev + 内核 uinput 模块（service ExecStartPre 自行 modprobe）
+pkgname=sheng-tablet-mode
+pkgver=1.0
+pkgrel=1
+pkgdesc="Synthetic SW_TABLET_MODE switch: keep auto-rotate working when the keyboard is detached (Xiaomi Pad 6S Pro)"
+arch=('aarch64')
+url="https://github.com/h4rm00n/archlinux-sheng"
+license=('custom')
+depends=('python' 'python-evdev')
+options=('!strip' '!debug' '!lto')
+
+package() {
+  install -Dm755 "$startdir/payload/usr/local/bin/sheng-tablet-mode.py" \
+                 "$pkgdir/usr/local/bin/sheng-tablet-mode.py"
+  install -Dm644 "$startdir/payload/usr/lib/systemd/system/sheng-tablet-mode.service" \
+                 "$pkgdir/usr/lib/systemd/system/sheng-tablet-mode.service"
+}

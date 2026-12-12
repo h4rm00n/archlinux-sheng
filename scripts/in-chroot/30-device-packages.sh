@@ -178,5 +178,9 @@ if [[ -f /usr/lib/systemd/system/sheng-devauth-keychain-seed.service ]]; then
   # 首启 keyChain 播种：构建 chroot 里没有 persist 分区，online-fix 安装期的种子必然落空
   systemctl enable sheng-devauth-keychain-seed.service || warn "启用 keychain-seed 失败"
 fi
+if [[ -f /usr/lib/systemd/system/sheng-tablet-mode.service ]]; then
+  # 合成 SW_TABLET_MODE：拔掉键盘后自动旋转仍可用（折叠霍尔只在后折时报 1）
+  systemctl enable sheng-tablet-mode.service || warn "启用 sheng-tablet-mode 失败"
+fi
 
 log "设备包安装完成"

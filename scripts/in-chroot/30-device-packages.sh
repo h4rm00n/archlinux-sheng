@@ -161,5 +161,22 @@ if [[ -f /usr/lib/systemd/user/xiaomi-sheng-keyboard-helper-micmute.service ]]; 
   systemctl --global enable xiaomi-sheng-keyboard-helper-micmute.service \
     || warn "全局启用 xiaomi-sheng-keyboard-helper-micmute（user unit）失败"
 fi
+if [[ -f /usr/lib/systemd/system/bluetooth.service ]]; then
+  # 2026-12-12 首刷实测：ALARM preset 全 disabled，不显式 enable 则无蓝牙
+  systemctl enable bluetooth.service || warn "启用 bluetooth 失败"
+fi
+if [[ -f /usr/lib/systemd/system/xiaomi-sheng-thp.service ]]; then
+  # NT36532E 面板触控/笔的 userspace 处理器，同时负责拉起触屏驱动——不 enable
+  # 则面板触屏完全没有输入设备（2026-12-12 首刷实测）
+  systemctl enable xiaomi-sheng-thp.service || warn "启用 xiaomi-sheng-thp 失败"
+fi
+if [[ -f /usr/lib/systemd/system/xiaomi-sheng-keyboard-helper-angle.service ]]; then
+  # 键盘折角助手（翻折防误触）
+  systemctl enable xiaomi-sheng-keyboard-helper-angle.service || warn "启用 keyboard-helper-angle 失败"
+fi
+if [[ -f /usr/lib/systemd/system/sheng-devauth-keychain-seed.service ]]; then
+  # 首启 keyChain 播种：构建 chroot 里没有 persist 分区，online-fix 安装期的种子必然落空
+  systemctl enable sheng-devauth-keychain-seed.service || warn "启用 keychain-seed 失败"
+fi
 
 log "设备包安装完成"

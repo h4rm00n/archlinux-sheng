@@ -15,7 +15,7 @@
 # 注意：binary 不再 md5 钉版（源码构建每次 BuildID 都变），.install 改用
 #   "strings 特征检测"（grep -aq prepare）判断是否已是在线版。
 pkgname=sheng-devauth-online-fix
-pkgver=2.0
+pkgver=2.1
 pkgrel=1
 pkgdesc="Keyboard auth online provisioning for Xiaomi Pad 6S Pro (sheng): OS3.0.306 TA + cardapp TA + source-built online xiaomi_devauth + provision script"
 arch=('aarch64')
@@ -53,4 +53,9 @@ package() {
                  "$pkgdir/usr/bin/sheng-devauth-online-provision"
   install -Dm644 "$startdir/payload/usr/lib/tmpfiles.d/sheng-devauth-online-fix.conf" \
                  "$pkgdir/usr/lib/tmpfiles.d/sheng-devauth-online-fix.conf"
+  # v2.1：首启 keyChain 播种（构建 chroot 无 persist，安装期种子必然落空）
+  install -Dm755 "$startdir/payload/usr/lib/sheng-devauth-online-fix/seed-keychain.sh" \
+                 "$pkgdir/usr/lib/sheng-devauth-online-fix/seed-keychain.sh"
+  install -Dm644 "$startdir/payload/usr/lib/systemd/system/sheng-devauth-keychain-seed.service" \
+                 "$pkgdir/usr/lib/systemd/system/sheng-devauth-keychain-seed.service"
 }

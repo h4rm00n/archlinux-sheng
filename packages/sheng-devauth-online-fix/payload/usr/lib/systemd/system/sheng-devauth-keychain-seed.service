@@ -1,0 +1,17 @@
+[Unit]
+Description=Seed devauth keychain from shared persist partition (first boot)
+# /mnt/sheng-persist 是 fstab 里 PARTLABEL=persist 的 ro 挂载点（40-system-config 写入）；
+# keyChain 实体在 Android/Linux 双系统共享的 persist 分区上，rootfs 侧 TA 存储
+# （/mnt/vendor/persist/data/devauth）只在拿到过副本后才有内容。
+# 构建镜像的 chroot 里没有 persist 块设备 → online-fix 安装期种子必然落空
+# （2026-12-12 首刷实证：0xaa000018 循环），因此首启开机播一次种。
+RequiresMountsFor=/mnt/sheng-persist
+Before=sheng-devauth.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/lib/sheng-devauth-online-fix/seed-keychain.sh
+RemainAfterExit=yes
+
+[Install]
+WantedBy=multi-user.target

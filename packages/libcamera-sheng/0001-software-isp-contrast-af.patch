@@ -23,10 +23,10 @@ index d9d0d9b..6531ad2 100644
  } /* namespace libcamera */
 diff --git a/src/ipa/simple/algorithms/af.cpp b/src/ipa/simple/algorithms/af.cpp
 new file mode 100644
-index 0000000..a74f138
+index 0000000..d822152
 --- /dev/null
 +++ b/src/ipa/simple/algorithms/af.cpp
-@@ -0,0 +1,276 @@
+@@ -0,0 +1,278 @@
 +/* SPDX-License-Identifier: LGPL-2.1-or-later */
 +/*
 + * Copyright (C) 2026 h4rm00n
@@ -103,8 +103,10 @@ index 0000000..a74f138
 +		  [[maybe_unused]] const IPAConfigInfo &configInfo)
 +{
 +	resetScan(context);
-+	/* Start at the middle of the lens travel until a scan completes */
-+	context.activeState.af.position = maxLensPosition_ / 2;
++	/*
++	 * The coarse scan starts at position 0 and sweeps the whole travel
++	 * (starting from the middle would miss any peak below it).
++	 */
 +
 +	/*
 +	 * Default to continuous AF so that camera applications get focus

@@ -1,4 +1,5 @@
 # Maintainer: h4rm00n
+# v2.2（2026-12-12）：daemon 代理式 provision + Android 同款帧参数（0x1000/len+1）
 # v2.0（2026-12-12）：在线开通能力落地（协议逆向定案见 sheng-port/devauth-online-protocol.md）
 # 相比 v1.5（纯二进制钉版）的升级：
 #   1) xiaomi_devauth 不再搬运预编译件——从 ianchb/sheng_devauth 源码 + 本仓库补丁
@@ -15,7 +16,7 @@
 # 注意：binary 不再 md5 钉版（源码构建每次 BuildID 都变），.install 改用
 #   "strings 特征检测"（grep -aq prepare）判断是否已是在线版。
 pkgname=sheng-devauth-online-fix
-pkgver=2.1
+pkgver=2.2
 pkgrel=1
 pkgdesc="Keyboard auth online provisioning for Xiaomi Pad 6S Pro (sheng): OS3.0.306 TA + cardapp TA + source-built online xiaomi_devauth + provision script"
 arch=('aarch64')

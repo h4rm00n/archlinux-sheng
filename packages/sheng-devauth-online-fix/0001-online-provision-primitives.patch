@@ -14,7 +14,7 @@ index b2e22dc..f7ed2ec 100644
  idl:
  	idl/idlc idl/IAppController.idl -o idl/IAppController.h
 diff --git a/main.c b/main.c
-index 8708edb..a91b179 100644
+index 8708edb..b58a390 100644
 --- a/main.c
 +++ b/main.c
 @@ -1,17 +1,21 @@
@@ -40,7 +40,62 @@ index 8708edb..a91b179 100644
  	Object app_loader,
  	const char *file_path,
  	const char *app_name,
-@@ -56,16 +60,132 @@ static int qseecom_start_tzapp(
+@@ -41,6 +45,54 @@ static int qseecom_start_tzapp(
+ 	fread(buffer, 1, file_size, file);
+ 	fclose(file);
+ 
++	/* 实验④（2026-12-13）：Android live 加载路径 = dmabuf(qcom,qseecom 堆) 装满
++	 * ELF → fd-object → loadFromRegion(op0)；mainline 等价物 = MinkCom_getMemory
++	 * Object 内存对象。DEVAUTH_LOAD_REGION=1 启用；默认仍走 loadFromBuffer(op1)。 */
++	if (getenv("DEVAUTH_LOAD_REGION")) {
++		Object root = Object_NULL;
++		Object memObj = Object_NULL;
++		void *maddr = NULL;
++		size_t msize = 0;
++
++		ret = MinkCom_getRootEnvObject(&root);
++		if (ret) {
++			syslog(LOG_ERR, "region-load: root env failed %d\n", ret);
++			free(buffer);
++			return ret;
++		}
++		ret = MinkCom_getMemoryObject(root, file_size, &memObj);
++		if (ret) {
++			syslog(LOG_ERR, "region-load: getMemoryObject(%zu) failed %d\n",
++			       file_size, ret);
++			Object_RELEASE_IF(root);
++			free(buffer);
++			return ret;
++		}
++		ret = MinkCom_getMemoryObjectInfo(memObj, &maddr, &msize);
++		if (ret || !maddr || msize < file_size) {
++			syslog(LOG_ERR, "region-load: memobj info failed %d size %zu\n",
++			       ret, msize);
++			Object_RELEASE_IF(memObj);
++			Object_RELEASE_IF(root);
++			free(buffer);
++			return ret ? ret : -1;
++		}
++		memcpy(maddr, buffer, file_size);
++		ret = IQSEEComCompatAppLoader_loadFromRegion(
++			app_loader, memObj,
++			app_name, strlen(app_name),
++			app_controller);
++		/* Android 同款：transport dmabuf 加载完成即释放（QTEE 已拷贝） */
++		Object_RELEASE_IF(memObj);
++		Object_RELEASE_IF(root);
++		free(buffer);
++		if (ret) {
++			syslog(LOG_ERR, "region-load: loadFromRegion('%s') failed %d\n",
++			       app_name, ret);
++		}
++		return ret;
++	}
++
+ 	ret = IQSEEComCompatAppLoader_loadFromBuffer(
+ 		app_loader, buffer, file_size,
+ 		app_name, sizeof(app_name),
+@@ -56,16 +108,170 @@ static int qseecom_start_tzapp(
  
  void byte2string(const unsigned char *bytes, size_t len, char *output) {
      for (size_t i = 0; i < len; i++) {
@@ -53,6 +108,24 @@ index 8708edb..a91b179 100644
 + * 一条命令，互斥锁防并发 invoke 互踩 */
 +static pthread_mutex_t g_ta_mutex = PTHREAD_MUTEX_INITIALIZER;
 +static Object g_app_controller;
++static Object g_app_loader; /* 实验②（2026-12-13）现场重载用，main 里赋值 */
++
++/* 实验②：Android live 模式=每命令现场重载（QSEECOMPAT 日志：lookupTA 恒回 23，
++ * TA 从不驻留）。proxy 命令前卸载驻留实例→重载→invoke；成功与否挑战路径都
++ * 继续用新实例（旧的在 unload 后已死）。必须在 g_ta_mutex 内调用。 */
++static int ta_reload_locked(void)
++{
++	int32_t uret = IQSEEComCompat_unload(g_app_controller);
++	int ret;
++
++	Object_RELEASE_IF(g_app_controller);
++	g_app_controller = Object_NULL;
++	ret = qseecom_start_tzapp(g_app_loader,
++				  "/usr/lib/firmware/qcom/sm8550/sheng",
++				  "devauth", &g_app_controller);
++	syslog(LOG_INFO, "provision reload: unload=%d load=%d\n", uret, ret);
++	return ret;
++}
 +
 +/* provision 触发文件代理（2026-12-12）：
 + *   /run/sheng-devauth/provision-req  第1行命令名（prepare|load），第2行起 JSON
@@ -69,7 +142,19 @@ index 8708edb..a91b179 100644
 +	uint32_t cmd_id, status;
 +	size_t resp_len = 0;
 +	FILE *rf;
-+	uint8_t *rsp = malloc(0x1000);
++	/* 实验台（2026-12-13）：Android live QSEECom_start_app sb_size=12288
++	 * （QSEECOMPAT 日志实证），此前 proxy 固定 0x1000。DEVAUTH_BUF 环境变量
++	 * 可调（16 进制或十进制，0x100..0x100000），默认保持 0x1000 不动挑战路径。 */
++	size_t buf_sz = 0x1000;
++	{
++		const char *e = getenv("DEVAUTH_BUF");
++		if (e) {
++			unsigned long v = strtoul(e, NULL, 0);
++			if (v >= 0x100 && v <= 0x100000)
++				buf_sz = v;
++		}
++	}
++	uint8_t *rsp = malloc(buf_sz);
 +
 +	if (!tf)
 +		return;
@@ -123,16 +208,24 @@ index 8708edb..a91b179 100644
 +	}
 +
 +	pthread_mutex_lock(&g_ta_mutex);
++	if (getenv("DEVAUTH_RELOAD_PROV")) {
++		if (ta_reload_locked()) {
++			pthread_mutex_unlock(&g_ta_mutex);
++			status = 0xfffffffe;
++			goto write_rsp;
++		}
++	}
 +	if (cmd_id == 0x2003 || cmd_id == 0x2001)
 +		status = devauth_ta_request(g_app_controller, 1, cmd_id,
-+					    NULL, 0, rsp, 0x1000, &resp_len);
++					    NULL, 0, rsp, buf_sz, &resp_len);
 +	else
 +		status = devauth_ta_request(g_app_controller, 1, cmd_id,
 +					    (const uint8_t *)json, len,
-+					    rsp, 0x1000, &resp_len);
++					    rsp, buf_sz, &resp_len);
 +	pthread_mutex_unlock(&g_ta_mutex);
 +	free(json);
 +
++write_rsp:
 +	rf = fopen("/run/sheng-devauth/provision-rsp.tmp", "wb");
 +	if (rf) {
 +		fprintf(rf, "%u\n", status);
@@ -175,7 +268,14 @@ index 8708edb..a91b179 100644
  	Object root_env = Object_NULL;
  	Object client_env = Object_NULL;
  	int ret;
-@@ -96,21 +216,40 @@ int main() {
+@@ -90,27 +296,47 @@ int main() {
+ 		syslog(LOG_ERR, "Failed to get QSEECOM App Loader object, err=%d\n", ret);
+ 		goto exit;
+ 	}
++	g_app_loader = app_loader; /* 实验②：ta_reload_locked() 复用同一 loader */
+ 
+ 	ret = qseecom_start_tzapp(app_loader, "/usr/lib/firmware/qcom/sm8550/sheng", "devauth", &app_controller);
+ 	if (ret) {
  		goto exit;
  	}
  
@@ -220,7 +320,7 @@ index 8708edb..a91b179 100644
  	while (1) {
  		syslog(LOG_DEBUG, "Start wait for uid and keyboard challenge.\n");
  		ssize_t n = read(fd, &req, sizeof(req));
-@@ -121,29 +260,39 @@ int main() {
+@@ -121,29 +347,39 @@ int main() {
  		syslog(LOG_DEBUG, "Got UID and keyboard challenge!\n");
  		byte2string(req.uid, 16, uid);
  		syslog(LOG_DEBUG, "UID=%s\n", uid);
@@ -271,10 +371,10 @@ index 8708edb..a91b179 100644
  			if (*(uint32_t *)buffer_recv != 0xaa00000d) {
 diff --git a/online.c b/online.c
 new file mode 100644
-index 0000000..3d4f808
+index 0000000..4558e7d
 --- /dev/null
 +++ b/online.c
-@@ -0,0 +1,334 @@
+@@ -0,0 +1,301 @@
 +/* Online provisioning primitives for the sheng keyboard devauth stack.
 + *
 + * Reverse-engineered protocol (see sheng-port/devauth-online-protocol.md):
@@ -299,14 +399,10 @@ index 0000000..3d4f808
 +#include "MinkCom.h"
 +#include "IClientEnv.h"
 +#include "IQSEEComCompatAppLoader.h"
-+#include "IQSEEComCompat.h"
 +#include "online.h"
 +
 +#define FW_DIR "/usr/lib/firmware/qcom/sm8550/sheng"
-+/* 2026-12-12 从 odm 分区挖出 Android 原版 libmidevauth.so 反编译定案：
-+ * 0x200d 用 0x1000 缓冲 + len=strlen+1（NUL 计入）。此前 0x8000/0x4010/128
-+ * 全部走不通——尺寸不对会直接崩 TA（QCOMTEE_MSG_ERROR_DEFUNCT -90）。 */
-+#define DEVAUTH_BUF_SZ 0x1000 /* Android midevauthd 同款 */
++#define DEVAUTH_BUF_SZ 0x8000 /* prepare responses carry RSA blobs */
 +#define CARDAPP_BUF_SZ 0x4010 /* cardapp dispatcher hard-checks 0x400C/0x4008 */
 +
 +/* Provided by main.c (same file/size reader as the daemon path). */
@@ -345,19 +441,6 @@ index 0000000..3d4f808
 +		fprintf(stderr, "load TA '%s' failed, err=%d\n", app, ret);
 +		return ret;
 +	}
-+	/* DEVAUTH_RELOAD=1: 卸载驻留实例后重载，让本进程成为唯一首连接。
-+	 * 2026-12-12 排障：boot daemon（另一连接）在位时，第二连接的 sendRequest
-+	 * 无论缓冲多大都报 EMSGSIZE(-90)；此开关用于验证"连接身份"假设 */
-+	if (getenv("DEVAUTH_RELOAD")) {
-+		int32_t uret = IQSEEComCompat_unload(t->ctrl);
-+		fprintf(stderr, "DBG unload old instance: %d\n", uret);
-+		Object_RELEASE_IF(t->ctrl);
-+		ret = qseecom_start_tzapp(t->loader, FW_DIR, app, &t->ctrl);
-+		if (ret) {
-+			fprintf(stderr, "reload TA '%s' failed, err=%d\n", app, ret);
-+			return ret;
-+		}
-+	}
 +	return 0;
 +}
 +
@@ -371,7 +454,7 @@ index 0000000..3d4f808
 +
 +/* One framed request. payload may be NULL/0 (cardapp 0x102). resp may be
 + * NULL when the caller only needs the status. Returns the TA status. */
-+uint32_t devauth_ta_request(Object ctrl, uint32_t ver, uint32_t cmd,
++static uint32_t ta_request(Object ctrl, uint32_t ver, uint32_t cmd,
 +			   const uint8_t *payload, size_t payload_len,
 +			   uint8_t *resp, size_t resp_sz, size_t *resp_len)
 +{
@@ -390,25 +473,9 @@ index 0000000..3d4f808
 +
 +	*(uint32_t *)(send + 0) = ver;
 +	*(uint32_t *)(send + 4) = cmd;
-+	/* 帧 = [ver][cmd][len][payload@+12]。len 语义（Android libmidevauth.so 反编译
-+	 * 定案）：devauth(ver=1) 传 strlen+1（NUL 计入）；cardapp(ver=2) 无此惯例，
-+	 * 保持 payload_len。0xaa000002 = TA 的 cJSON 解析失败（len 给错或载荷截断） */
-+	if (ver >= 2)
-+		*(uint32_t *)(send + 8) = (uint32_t)payload_len;
-+	else
-+		*(uint32_t *)(send + 8) = (uint32_t)payload_len + 1;
++	*(uint32_t *)(send + 8) = (uint32_t)payload_len;
 +	if (payload_len)
 +		memcpy(send + 12, payload, payload_len);
-+
-+	/* DEVAUTH_DEBUG=1: dump the frame we actually hand to sendRequest */
-+	if (getenv("DEVAUTH_DEBUG")) {
-+		size_t n = 12 + payload_len;
-+		fprintf(stderr, "DBG frame ver=%u cmd=0x%x len=%u bytes=%zu\n",
-+			ver, cmd, *(uint32_t *)(send + 8), n);
-+		for (size_t i = 0; i < n && i < 320; i++)
-+			fprintf(stderr, "%02x%s", send[i], (i % 16 == 15) ? "\n" : " ");
-+		fprintf(stderr, "\n");
-+	}
 +
 +	ret = IQSEEComCompat_sendRequest(
 +		ctrl,
@@ -519,7 +586,7 @@ index 0000000..3d4f808
 +	if (ret)
 +		return 3;
 +
-+	status = devauth_ta_request(t.ctrl, 2 /* cardapp wants ver=2 */, 0x102,
++	status = ta_request(t.ctrl, 2 /* cardapp wants ver=2 */, 0x102,
 +			    NULL, 0, resp, sizeof(resp), &resp_len);
 +	tee_close(&t);
 +
@@ -573,7 +640,7 @@ index 0000000..3d4f808
 +		fprintf(stderr, "out of memory\n");
 +		return 3;
 +	}
-+	status = devauth_ta_request(t.ctrl, 1, cmd, payload, payload_len,
++	status = ta_request(t.ctrl, 1, cmd, payload, payload_len,
 +			    resp, DEVAUTH_BUF_SZ, &resp_len);
 +	tee_close(&t);
 +	free(payload);
@@ -611,16 +678,12 @@ index 0000000..3d4f808
 +}
 diff --git a/online.h b/online.h
 new file mode 100644
-index 0000000..78a11c0
+index 0000000..24b60d4
 --- /dev/null
 +++ b/online.h
-@@ -0,0 +1,24 @@
+@@ -0,0 +1,12 @@
 +#ifndef ONLINE_H
 +#define ONLINE_H
-+
-+#include <stddef.h>
-+#include <stdint.h>
-+#include "MinkCom.h"
 +
 +/* Online provisioning primitives (sheng keyboard, 2026-12 protocol RE):
 + *   xiaomi_devauth fid           -> "<hex(cardapp 0x102 32B)>_<serial>"
@@ -629,13 +692,5 @@ index 0000000..78a11c0
 + * JSON payload may be given as an argv string or "-" (stdin).
 + * Protocol facts are documented in sheng-port/devauth-online-protocol.md. */
 +int online_main(int argc, char **argv);
-+
-+/* One framed devauth request. Exposed so the daemon can serve provision
-+ * triggers (prepare/load) on its own long-lived TEE connection — second
-+ * connections from short-lived CLI processes get QTEE defunct-object
-+ * errors (-90) once the boot daemon owns the app (2026-12-12 finding). */
-+uint32_t devauth_ta_request(Object ctrl, uint32_t ver, uint32_t cmd,
-+			    const uint8_t *payload, size_t payload_len,
-+			    uint8_t *resp, size_t resp_sz, size_t *resp_len);
 +
 +#endif

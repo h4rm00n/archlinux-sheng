@@ -1,13 +1,20 @@
 # Maintainer: h4rm00n
-# 来源：ALARM extra/libcamera 0.7.2（archlinuxarm/PKGBUILDs）+ 本仓库两枚 sheng 相机补丁
+# 来源：ALARM extra/libcamera 0.7.2（archlinuxarm/PKGBUILDs）+ 本仓库三枚 sheng 相机补丁
 #
-# 为什么自建：sheng 主摄 s5kjn1 在 libcamera 上有两个已定位的坑
+# 为什么自建：sheng 主摄 s5kjn1 在 libcamera 上有三个已定位的坑
 #   1) DmaBufAllocator providerInfos CMA 优先且无回退（上游 master 仍未修）——
 #      全分辨率 buffer 集 > 内核 linux,cma 768MB → EBUSY（deb 0.7.2-1.1 修复）
 #   2) simple pipeline 不应把 s5kjn1 的 8160x6120 模式交给软 ISP——该模式实为
 #      Tetracell quad-bayer 原生输出，驱动误标 SGRBG10，软/硬去马赛克都会废
 #      （deb 0.7.2-1.2 修复；50MP 请求自动落 4072x3060 真 Bayer 模式）
-# 两枚补丁的出处与细节见 sheng 相机台账（设备 /root/build/debian/patches/，
+#   3) 软 ISP 没有 AF：SwIspStats 只有 RGB 和+亮度直方图，simple pipeline 不碰
+#      lens subdev——2026-12-13 起新增 0001-software-isp-contrast-af.patch：
+#      swstats 10P 路径累积绿色对角梯度（focusMeasure），ipa::soft 新增 Af
+#      算法（粗扫+细扫爬山，对极性不敏感），simple pipeline metadataReady 把
+#      LensPosition 写回 GT9764 对焦马达。内核侧 DT lens-focus 早已就绪，
+#      用户态是唯一缺口。s5kjn1.yaml tuning 随包安装，uncalibrated.yaml 也带
+#      Af 兜底（无镜头的传感器不会动，无害）。
+# 补丁 1/2 的出处与细节见 sheng 相机台账（设备 /root/build/debian/patches/，
 # skip 补丁原件在设备上，此处为按台账语义的等价重建，待与原件 diff）。
 #
 # 打包策略：与 ALARM 同版本同分包结构（libcamera/libcamera-ipa/libcamera-tools/
@@ -26,8 +33,8 @@ pkgname=(
   gst-plugin-libcamera
 )
 pkgver=0.7.2
-pkgrel=5
-pkgdesc="A complex camera support library (sheng: system-dma-heap first + skip s5kjn1 Tetracell mode)"
+pkgrel=6
+pkgdesc="A complex camera support library (sheng: system-dma-heap first + skip s5kjn1 Tetracell + soft-ISP contrast AF)"
 arch=('aarch64')
 url="https://libcamera.org/"
 _url=https://git.libcamera.org/libcamera/libcamera.git
@@ -63,10 +70,13 @@ source=(
   "libcamera::git+$_url#tag=v$pkgver"
   "0009-libcamera-prefer-system-dma-heap.patch"
   "libcamera-fix-python3.14-macro-redefinition.patch"
+  "0001-software-isp-contrast-af.patch"
 )
 # 补丁随本仓库提交（0009 与 elish pmaports 同源逐字一致；python3.14 补丁取自
-# ALARM extra——chroot 的 python 3.14 + -Werror 下编译 libcamera 0.7.2 必需）
+# ALARM extra——chroot 的 python 3.14 + -Werror 下编译 libcamera 0.7.2 必需；
+# 0001 = 软件 ISP 对比度 AF，2026-12-13 本地 x86 全量编译验证通过）
 sha256sums=('SKIP'
+            'SKIP'
             'SKIP'
             'SKIP')
 options=('!lto')
@@ -104,6 +114,20 @@ prepare() {
   _cma=$(grep -n '"/dev/dma_heap/linux,cma"' src/libcamera/dma_buf_allocator.cpp | head -n1 | cut -d: -f1)
   [[ -n "$_sys" && -n "$_cma" && "$_sys" -lt "$_cma" ]] || {
     error "prefer-system-dma-heap 补丁未生效（堆顺序校验失败）"
+    exit 1
+  }
+
+  # 补丁 2：软件 ISP 对比度 AF（swstats 绿色梯度 → ipa::soft Af 爬山法 →
+  # simple pipeline 把 LensPosition 写回对焦马达）。从 v0.7.2 净树生成，
+  # 必须在 skip 补丁（python 脚本插入）之前打——两者都改 simple.cpp 但区域不同。
+  patch -Np1 < "$startdir/0001-software-isp-contrast-af.patch"
+  # 硬校验：Af 算法进构建 + tuning 文件随包安装
+  grep -q "af.cpp" src/ipa/simple/algorithms/meson.build || {
+    error "contrast-af 补丁未生效（algorithms/meson.build 无 af.cpp）"
+    exit 1
+  }
+  grep -q "s5kjn1.yaml" src/ipa/simple/data/meson.build || {
+    error "contrast-af 补丁未生效（data/meson.build 无 s5kjn1.yaml）"
     exit 1
   }
 

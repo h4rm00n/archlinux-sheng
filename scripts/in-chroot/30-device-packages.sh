@@ -156,6 +156,13 @@ fi
 if [[ -f /usr/lib/systemd/system/xiaomi-mipps-auth.service ]]; then
   systemctl enable xiaomi-mipps-auth.service || warn "启用 xiaomi-mipps-auth 失败"
 fi
+if [[ -f /usr/lib/systemd/system/xiaomi-charger-mode.service ]]; then
+  # 关机充电动画（ianchb/xiaomi-charger-mode）：ABL 充电器插入上电时给 cmdline 加
+  # androidboot.mode=charger，unit 靠 ConditionKernelCommandLine 门槛只在该场景运行，
+  # 正常开机零影响。PKGBUILD 把 enable 交给 workflow——不补这行则充电界面永远不出现
+  # （2026-12-14 实测 12-12 镜像里服务 disabled）。
+  systemctl enable xiaomi-charger-mode.service || warn "启用 xiaomi-charger-mode 失败"
+fi
 if [[ -f /usr/lib/systemd/user/xiaomi-sheng-keyboard-helper-micmute.service ]]; then
   # user unit 需要 --global 才会对所有用户生效
   systemctl --global enable xiaomi-sheng-keyboard-helper-micmute.service \

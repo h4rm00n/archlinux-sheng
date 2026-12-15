@@ -1,0 +1,58 @@
+--- a/src/iio-sensor-proxy.c
++++ b/src/iio-sensor-proxy.c
+@@ -426,7 +426,9 @@
+ 	if (driver_type_exists (data, driver_type) &&
+ 	    g_hash_table_size (ht) == 0) {
+ 		SensorDevice *sensor_device = DEVICE_FOR_TYPE(driver_type);
+-		driver_set_polling (sensor_device, FALSE);
++		/* The driver may still be opening during startup; nothing to stop yet. */
++		if (sensor_device != NULL)
++			driver_set_polling (sensor_device, FALSE);
+ 	}
+ }
+ 
+@@ -533,7 +535,11 @@
+ 				g_ptr_array_add (data->sensor_startup_dbus_invocations_delayed[driver_type],
+ 						 invocation);
+ 
+-				driver_set_polling (sensor_device, TRUE);
++				/* The driver may still be opening (sensor_device == NULL) if this
++				 * Claim() arrived during startup discovery; polling is started
++				 * once driver_open() completes in name_acquired_handler(). */
++				if (sensor_device != NULL)
++					driver_set_polling (sensor_device, TRUE);
+ 			} else if (data->sensor_startup_dbus_invocations_delayed[driver_type]->len > 0 ||
+ 				   data->sensor_startup_dbus_event_delayed[driver_type]) {
+ 				/* Client added while the sensor is still starting up, add it to
+@@ -762,11 +768,16 @@
+ 	g_signal_connect (G_OBJECT (data->client), "uevent",
+ 			  G_CALLBACK (sensor_changes), data);
+ 
++	/* Create the delayed-invocation arrays for every sensor type up front,
++	 * before any (possibly blocking) driver_open(): a Claim() may arrive while
++	 * an earlier driver is still opening, and must find a valid array even for
++	 * a type whose driver has not been opened yet. */
++	for (i = 0; i < NUM_SENSOR_TYPES; i++)
++		data->sensor_startup_dbus_invocations_delayed[i] = g_ptr_array_new ();
++
+ 	for (i = 0; i < NUM_SENSOR_TYPES; i++) {
+ 		SensorDevice *sensor_device;
+ 
+-		data->sensor_startup_dbus_invocations_delayed[i] = g_ptr_array_new ();
+-
+ 		if (!driver_type_exists (data, i))
+ 			continue;
+ 
+@@ -779,6 +790,12 @@
+ 		}
+ 
+ 		DEVICE_FOR_TYPE(i) = sensor_device;
++
++		/* A client may have claimed this sensor while its driver was still
++		 * opening; that Claim() was delayed without starting polling. Start
++		 * polling now so the delayed invocation receives its first reading. */
++		if (g_hash_table_size (data->clients[i]) > 0)
++			driver_set_polling (sensor_device, TRUE);
+ 	}
+ 
+ 	if (!any_sensors_left (data))

@@ -7,9 +7,14 @@
 #   provides/conflicts=('iio-sensor-proxy')（目录沿用上游项目名，便于对照上游作业）
 # 选项与依赖：3.9 的 meson 接受 -Dsystemdsystemunitdir（已实跑验证）；dbus/glib2/libgudev/polkit
 #   为运行期保守集合，版本升级后若选项更名，构建阶段会直接报未知选项
+# 本地补丁：iio-sensor-proxy-fix-startup-claim-race.patch 修复启动期 Claim() 竞态——
+#   name_acquired_handler() 边建延迟数组边阻塞 driver_open，未 open 类型的 Claim 会撞上
+#   NULL 延迟数组/NULL device（g_ptr_array_add / driver_set_polling 断言），invocation 丢失
+#   导致 KWin NoReply 重试风暴 → 崩溃或挂死。补丁让延迟回复机制在启动期健壮（5 轮重启压测通过）。
+#   上游属 hadess/iio-sensor-proxy（freedesktop GitLab），待上游合并后可移除本补丁。
 pkgname=iio-sensor-proxy-sheng
 pkgver=3.9
-pkgrel=1
+pkgrel=2
 pkgdesc="IIO sensors to D-Bus proxy with SSC backend, for Xiaomi Pad 6S Pro (sheng)"
 arch=('aarch64')
 url="https://gitlab.freedesktop.org/hadess/iio-sensor-proxy"
@@ -19,8 +24,15 @@ conflicts=('iio-sensor-proxy')
 depends=('dbus' 'glib2' 'libgudev' 'polkit' 'libssc')
 makedepends=('meson' 'ninja' 'systemd' 'libssc')
 options=('!strip' '!debug' '!lto')
-source=("iio-sensor-proxy-3.9.tar.gz::https://gitlab.freedesktop.org/hadess/iio-sensor-proxy/-/archive/3.9/iio-sensor-proxy-3.9.tar.gz")
-sha256sums=('SKIP')
+source=("iio-sensor-proxy-3.9.tar.gz::https://gitlab.freedesktop.org/hadess/iio-sensor-proxy/-/archive/3.9/iio-sensor-proxy-3.9.tar.gz"
+        "iio-sensor-proxy-fix-startup-claim-race.patch")
+sha256sums=('SKIP'
+            'SKIP')
+
+prepare() {
+  cd "$srcdir/iio-sensor-proxy-3.9" || exit 1
+  patch -Np1 < "$srcdir/iio-sensor-proxy-fix-startup-claim-race.patch"
+}
 
 build() {
   cd "$srcdir/iio-sensor-proxy-3.9" || exit 1

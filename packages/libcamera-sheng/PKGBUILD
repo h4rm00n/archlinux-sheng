@@ -33,7 +33,7 @@ pkgname=(
   gst-plugin-libcamera
 )
 pkgver=0.7.2
-pkgrel=6
+pkgrel=8
 pkgdesc="A complex camera support library (sheng: system-dma-heap first + skip s5kjn1 Tetracell + soft-ISP contrast AF)"
 arch=('aarch64')
 url="https://libcamera.org/"
@@ -63,6 +63,7 @@ makedepends=(
   libyuv
   libelf
   libglvnd
+  libpisp
   systemd
   gst-plugins-base
 )
@@ -71,11 +72,13 @@ source=(
   "0009-libcamera-prefer-system-dma-heap.patch"
   "libcamera-fix-python3.14-macro-redefinition.patch"
   "0001-software-isp-contrast-af.patch"
+  "0002-hardware-isp-nv12.patch"
 )
 # 补丁随本仓库提交（0009 与 elish pmaports 同源逐字一致；python3.14 补丁取自
 # ALARM extra——chroot 的 python 3.14 + -Werror 下编译 libcamera 0.7.2 必需；
 # 0001 = 软件 ISP 对比度 AF，2026-12-13 本地 x86 全量编译验证通过）
 sha256sums=('SKIP'
+            'SKIP'
             'SKIP'
             'SKIP'
             'SKIP')
@@ -175,6 +178,24 @@ PYEOF
     error "skip-s5kjn1-tetracell 补丁未生效（marker 校验失败）"
     exit 1
   }
+
+  # 补丁 3：sheng CAMSS VFE0 硬件 ISP 接入 simple pipeline。
+  # 主摄/前摄优先走 msm_vfe0_video3（硬件 NV12 单平面节点），VFE PIX
+  # 子设备源 pad 显式配成 YUYV8_1_5X8（驱动内部转 NV12），跳过软件 ISP；
+  # 深度相机等仍走原 RDI 软件 ISP 路径。必须放在 AF 补丁与 skip 脚本之后。
+  patch -Np1 < "$startdir/0002-hardware-isp-nv12.patch"
+  grep -q "preferVfePix" src/libcamera/pipeline/simple/simple.cpp || {
+    error "hardware-isp-nv12 补丁未生效（preferVfePix marker 校验失败）"
+    exit 1
+  }
+  grep -q 'source->entity()->name() == "msm_vfe0_pix"' src/libcamera/pipeline/simple/simple.cpp || {
+    error "hardware-isp-nv12 补丁未生效（VFE PIX source format marker 校验失败）"
+    exit 1
+  }
+  grep -q 'hardware ISP path only supports NV12' src/libcamera/pipeline/simple/simple.cpp || {
+    error "hardware-isp-nv12 补丁未生效（NV12-only marker 校验失败）"
+    exit 1
+  }
 }
 
 build() {
@@ -206,6 +227,7 @@ package_libcamera() {
     libelf
     libgcc
     libglvnd
+    libpisp
     libstdc++
     libunwind
     libyaml

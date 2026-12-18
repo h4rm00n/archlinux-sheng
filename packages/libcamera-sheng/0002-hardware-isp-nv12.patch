@@ -1,0 +1,144 @@
+diff --git a/src/libcamera/pipeline/simple/simple.cpp b/src/libcamera/pipeline/simple/simple.cpp
+index 525efc5..06dc9ef 100644
+--- a/src/libcamera/pipeline/simple/simple.cpp
++++ b/src/libcamera/pipeline/simple/simple.cpp
+@@ -28,6 +28,7 @@
+ #include <libcamera/camera.h>
+ #include <libcamera/color_space.h>
+ #include <libcamera/control_ids.h>
++#include <libcamera/formats.h>
+ #include <libcamera/geometry.h>
+ #include <libcamera/pixel_format.h>
+ #include <libcamera/stream.h>
+@@ -489,7 +490,12 @@ SimpleCameraData::SimpleCameraData(SimplePipelineHandler *pipe,
+ 	std::unordered_map<MediaEntity *, Entity> parents;
+ 	MediaEntity *entity = nullptr;
+ 	MediaEntity *video = nullptr;
++	MediaEntity *fallbackVideo = nullptr;
++	MediaPad *fallbackSinkPad = nullptr;
+ 	MediaPad *sinkPad;
++	const std::string sensorName = sensor->name();
++	const bool preferVfePix = sensorName.find("s5kjn1") != std::string::npos ||
++				  sensorName.find("ov32d40") != std::string::npos;
+ 
+ 	queue.push({ sensor, nullptr });
+ 
+@@ -501,8 +507,22 @@ SimpleCameraData::SimpleCameraData(SimplePipelineHandler *pipe,
+ 		if (entity->function() == MEDIA_ENT_F_IO_V4L) {
+ 			LOG(SimplePipeline, Debug)
+ 				<< "Found capture device " << entity->name();
+-			video = entity;
+-			break;
++			/*
++			 * For the sheng main/front cameras, prefer the CAMSS VFE
++			 * pixel path video node that delivers hardware-ISP NV12
++			 * frames. The RDI raw-Bayer nodes would otherwise be found
++			 * first and force the software ISP. Keep the RDI path as a
++			 * fallback if the pixel node is not reachable.
++			 */
++			if (!preferVfePix || entity->name() == "msm_vfe0_video3") {
++				video = entity;
++				break;
++			}
++			if (!fallbackVideo) {
++				fallbackVideo = entity;
++				fallbackSinkPad = sinkPad;
++			}
++			continue;
+ 		}
+ 
+ 		visited.insert(entity);
+@@ -544,8 +564,14 @@ SimpleCameraData::SimpleCameraData(SimplePipelineHandler *pipe,
+ 		}
+ 	}
+ 
++	if (!video)
++		video = fallbackVideo;
+ 	if (!video)
+ 		return;
++	if (entity != video) {
++		entity = video;
++		sinkPad = fallbackSinkPad;
++	}
+ 
+ 	/*
+ 	 * With the parents, we can follow back our way from the capture device
+@@ -718,6 +744,18 @@ void SimpleCameraData::tryPipeline(unsigned int code, const Size &size)
+ 
+ 	V4L2VideoDevice::Formats videoFormats = video_->formats(format.code);
+ 
++	/*
++	 * CAMSS VFE0 pixel path only configures the pixel hardware pipeline for
++	 * NV12 (vfe_line_prepare() programs the PP only for NV12). Do not
++	 * advertise other capture formats such as NV21 on this path; libcamera
++	 * would select them by default when NV21 sorts first.
++	 */
++	const bool hardwareIsp =
++		std::any_of(entities_.begin(), entities_.end(),
++			    [](const Entity &e) {
++				    return e.entity->name() == "msm_vfe0_pix";
++			    });
++
+ 	LOG(SimplePipeline, Debug)
+ 		<< "Adding configuration for " << format.size
+ 		<< " in pixel formats [ "
+@@ -729,6 +767,12 @@ void SimpleCameraData::tryPipeline(unsigned int code, const Size &size)
+ 
+ 	for (const auto &videoFormat : videoFormats) {
+ 		PixelFormat pixelFormat = videoFormat.first.toPixelFormat(false);
++		if (hardwareIsp && pixelFormat != formats::NV12) {
++			LOG(SimplePipeline, Debug)
++				<< "Skipping " << pixelFormat
++				<< ", hardware ISP path only supports NV12";
++			continue;
++		}
+ 		if (!pixelFormat) {
+ 			LOG(SimplePipeline, Debug)
+ 				<< "Unsupported V4L2 pixel format "
+@@ -846,6 +890,27 @@ int SimpleCameraData::setupFormats(V4L2SubdeviceFormat *format,
+ 
+ 		if (source->entity() != sensor_->entity()) {
+ 			V4L2Subdevice *subdev = pipe->subdev(source->entity());
++
++			/*
++			 * The CAMSS VFE0 pixel path converts raw Bayer input to
++			 * YUYV8_1_5X8 on its source pad, which the capture node
++			 * exposes as NV12/NV21. Request that conversion explicitly;
++			 * propagating the raw sensor mbus code through the VFE source
++			 * pad would leave the raw format selected and expose no
++			 * hardware-ISP configuration.
++			 */
++			if (source->entity()->name() == "msm_vfe0_pix") {
++				V4L2SubdeviceFormat pixelFormat = *format;
++
++				pixelFormat.code = MEDIA_BUS_FMT_YUYV8_1_5X8;
++				ret = subdev->setFormat(source->index(), &pixelFormat,
++							whence);
++				if (ret < 0)
++					return ret;
++				if (pixelFormat.code != MEDIA_BUS_FMT_YUYV8_1_5X8)
++					return -EINVAL;
++			}
++
+ 			ret = subdev->getFormat(source->index(), format, whence);
+ 			if (ret < 0)
+ 				return ret;
+@@ -1557,7 +1622,17 @@ int SimplePipelineHandler::configure(Camera *camera, CameraConfiguration *c)
+ 
+ 	/* Configure the video node, taking into account any Bayer pattern change. */
+ 	V4L2PixelFormat videoFormat;
+-	if (format.code == pipeConfig->code) {
++	const PixelFormatInfo &captureInfo =
++		PixelFormatInfo::info(pipeConfig->captureFormat);
++	if (format.code == pipeConfig->code ||
++	    captureInfo.colourEncoding != PixelFormatInfo::ColourEncodingRAW) {
++		/*
++		 * A non-raw capture format can legitimately come from an mbus
++		 * code change along the pipeline (CAMSS VFE0 converts Bayer to
++		 * YUYV8_1_5X8 before the NV12 capture node). In that case the
++		 * capture format itself determines the V4L2 pixel format and must
++		 * not be treated as a Bayer pattern change.
++		 */
+ 		videoFormat = video->toV4L2PixelFormat(pipeConfig->captureFormat);
+ 	} else {
+ 		/*
